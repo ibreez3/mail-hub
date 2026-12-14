@@ -189,6 +189,7 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -216,10 +217,11 @@ jobs:
           EOF
           sed -i "s/\${TAG}/${TAG}/g" "${NOTES_FILE}"
 
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt --clobber
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt -R "${GITHUB_REPOSITORY}" --clobber
           else
             gh release create "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt \
+              -R "${GITHUB_REPOSITORY}" \
               --title "Mail Hub ${TAG}" \
               --notes-file "${NOTES_FILE}"
           fi
