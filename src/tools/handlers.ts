@@ -1,0 +1,524 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  getAccount,
+  getAccountsFilePath,
+  getConfigDir,
+  listAccounts,
+  redactAccountForDisplay,
+  removeAccount,
+  updateAccountPolicy,
+  upsertAccount,
+} from '../config.js';
+import {
+  createAccountDraft,
+  deleteAccountEmail,
+  listAccountFolders,
+  markAccountEmail,
+  moveAccountEmail,
+  readAccountEmail,
+  searchAccountEmails,
+  searchAllAccounts,
+  sendAccountEmail,
+  testAccountConnection,
+} from '../mail/client.js';
+import {
+  cancelGoogleOAuthSession,
+  getGoogleOAuthAppStatus,
+  getGoogleOAuthSessionStatus,
+  importGoogleOAuthCredentials,
+  startGoogleOAuthSession,
+} from '../mail/google-oauth-flow.js';
+import { DEFAULT_POLICY, getProviderPreset, PROVIDER_PRESETS } from '../mail/presets.js';
+import { checkOnePasswordAvailable } from '../secrets/onepassword.js';
+import {
+  getVaultStatus,
+  initVault,
+  isKeychainAllowed,
+  vaultDelete,
+  vaultExists,
+  vaultSet,
+} from '../secrets/vault.js';
+import type { AccountConfig, AccountPolicy, AuthMode, ProviderType } from '../types.js';
+
+const ENGINE_CTX = { interactive: false };
+
+export function getAgentIntegrationConfigs() {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const projectRoot = path.resolve(currentDir, '../../..');
+  const runMcpScript = path.join(projectRoot, 'scripts', 'run-mcp.sh');
+  const mcpCommand = fs.existsSync(runMcpScript) ? runMcpScript : 'mail-hub-mcp';
+  const cliCommand = 'mail-hub';
+
+  return {
+    mcpCommand,
+    cliCommand,
+    antigravity: JSON.stringify(
+      {
+        mcpServers: {
+          'mail-hub': {
+            command: mcpCommand,
+            args: [],
+          },
+        },
+      },
+      null,
+      2
+    ),
+    claudeDesktop: JSON.stringify(
+      {
+        mcpServers: {
+          'mail-hub': {
+            command: mcpCommand,
+            args: [],
+          },
+        },
+      },
+      null,
+      2
+    ),
+    claudeCode: `claude mcp add mail-hub -- "${mcpCommand}"`,
+    codexToml: `[mcp_servers.mail-hub]\ncommand = "${mcpCommand}"\nargs = []`,
+    cursor: JSON.stringify(
+      {
+        mcpServers: {
+          'mail-hub': {
+            command: mcpCommand,
+            args: [],
+          },
+        },
+      },
+      null,
+      2
+    ),
+  };
+}
+
+export async function handleListAccounts() {
+  const accounts = listAccounts().map(redactAccountForDisplay);
+  return { count: accounts.length, accounts };
+}
+
+export async function handleTestAccount(args: { account: string }) {
+  return testAccountConnection(args.account, ENGINE_CTX);
+}
+
+export async function handleListFolders(args: { account: string }) {
+  const folders = await listAccountFolders(args.account, ENGINE_CTX);
+  return { account: args.account, folders };
+}
+
+export async function handleSearchEmails(args: {
+  account?: string;
+  folder?: string;
+  query?: string;
+  from?: string;
+  to?: string;
+  subject?: string;
+  unseenOnly?: boolean;
+  since?: string;
+  before?: string;
+  limit?: number;
+}) {
+  const searchOpts = {
+    folder: args.folder || 'INBOX',
+    query: args.query,
+    from: args.from,
+    to: args.to,
+    subject: args.subject,
+    unseenOnly: args.unseenOnly,
+    since: args.since,
+    before: args.before,
+    limit: args.limit ?? 20,
+  };
+
+  if (!args.account || args.account.toLowerCase() === 'all') {
+    return searchAllAccounts(searchOpts, ENGINE_CTX);
+  }
+  const emails = await searchAccountEmails(args.account, searchOpts, ENGINE_CTX);
+  return { account: args.account, count: emails.length, emails, errors: [] };
+}
+
+export async function handleReadEmail(args: {
+  account: string;
+  uid: number;
+  folder?: string;
+  maxBodyChars?: number;
+}) {
+  return readAccountEmail(
+    args.account,
+    args.uid,
+    { folder: args.folder || 'INBOX', maxBodyChars: args.maxBodyChars ?? 20_000 },
+    ENGINE_CTX
+  );
+}
+
+export async function handleCreateDraft(args: {
+  account: string;
+  to: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  inReplyTo?: string;
+  references?: string[];
+}) {
+  const { account, ...draftInput } = args;
+  return createAccountDraft(account, draftInput, ENGINE_CTX);
+}
+
+export async function handleSendEmail(args: {
+  account: string;
+  to: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  cc?: string | string[];
+  bcc?: string | string[];
+  inReplyTo?: string;
+  references?: string[];
+}) {
+  const { account, ...sendInput } = args;
+  getAccount(account);
+  return sendAccountEmail(account, sendInput, ENGINE_CTX);
+}
+
+export async function handleMarkEmail(args: {
+  account: string;
+  uid: number;
+  folder?: string;
+  seen?: boolean;
+  flagged?: boolean;
+}) {
+  return markAccountEmail(
+    args.account,
+    args.uid,
+    { folder: args.folder || 'INBOX', seen: args.seen, flagged: args.flagged },
+    ENGINE_CTX
+  );
+}
+
+export async function handleMoveEmail(args: {
+  account: string;
+  uid: number;
+  fromFolder: string;
+  toFolder: string;
+}) {
+  return moveAccountEmail(args.account, args.uid, args.fromFolder, args.toFolder, ENGINE_CTX);
+}
+
+export async function handleDeleteEmail(args: {
+  account: string;
+  uid: number;
+  folder?: string;
+  permanent?: boolean;
+}) {
+  return deleteAccountEmail(
+    args.account,
+    args.uid,
+    { folder: args.folder || 'INBOX', permanent: args.permanent },
+    ENGINE_CTX
+  );
+}
+
+export async function handleOpenMailHub(args: { view?: 'inbox' | 'accounts' | 'agents' }) {
+  const bootstrap = await handleAppGetBootstrap();
+  return {
+    initialView: args.view || 'inbox',
+    ...bootstrap,
+  };
+}
+
+// --- App-only handlers (hidden from LLM models in MCP) ---
+
+export async function handleAppGetBootstrap() {
+  const [accountsRes, vaultStatus, onePassword] = await Promise.all([
+    handleListAccounts(),
+    getVaultStatus(),
+    checkOnePasswordAvailable(),
+  ]);
+
+  return {
+    configDir: getConfigDir(),
+    accountsFile: getAccountsFilePath(),
+    platform: os.platform(),
+    accounts: accountsRes.accounts,
+    presets: PROVIDER_PRESETS,
+    vault: vaultStatus,
+    onePassword,
+    googleOAuthApp: getGoogleOAuthAppStatus(),
+    agentConfigs: getAgentIntegrationConfigs(),
+  };
+}
+
+export async function handleAppVaultInit(args: {
+  unlockMode: 'keychain' | 'keyfile' | 'passphrase';
+  masterKey?: string;
+  overwrite?: boolean;
+}) {
+  const res = await initVault({
+    storeInKeychain: args.unlockMode === 'keychain',
+    storeInKeyfile: args.unlockMode === 'keyfile',
+    masterKey: args.unlockMode === 'passphrase' ? args.masterKey : undefined,
+    overwrite: Boolean(args.overwrite),
+    interactive: false,
+  });
+  return {
+    ...res,
+    vault: await getVaultStatus(),
+  };
+}
+
+export async function handleAppVaultSet(args: {
+  key: string;
+  value: string;
+  masterKey?: string;
+}) {
+  await vaultSet(args.key, args.value, {
+    interactive: false,
+    masterKey: args.masterKey,
+  });
+  return {
+    ok: true,
+    key: args.key,
+    ref: `vault://${args.key}`,
+    vault: await getVaultStatus(),
+  };
+}
+
+export async function handleAppVaultDelete(args: { key: string; masterKey?: string }) {
+  const deleted = await vaultDelete(args.key, {
+    interactive: false,
+    masterKey: args.masterKey,
+  });
+  return {
+    deleted,
+    key: args.key,
+    vault: await getVaultStatus(),
+  };
+}
+
+export async function handleAppSaveAccount(args: {
+  id: string;
+  label?: string;
+  provider: ProviderType;
+  email: string;
+  username?: string;
+  authMode: AuthMode;
+  secretRef?: string;
+  secretValue?: string;
+  masterKey?: string;
+  oauth2?: {
+    clientIdRef: string;
+    clientSecretRef: string;
+    refreshTokenRef: string;
+    tokenUrl?: string;
+  };
+  opAccount?: string;
+  imapHost?: string;
+  imapPort?: number;
+  imapSecure?: boolean;
+  sendId?: boolean;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  proxy?: string;
+  policy?: Partial<AccountPolicy>;
+  enabled?: boolean;
+}) {
+  const existing = listAccounts().find((a) => a.id === args.id);
+  const preset = getProviderPreset(args.provider);
+
+  let resolvedSecretRef = args.secretRef ?? existing?.secretRef;
+  if (args.authMode === 'password' && args.secretValue && args.secretValue.trim()) {
+    if (!vaultExists()) {
+      const useKeychain = isKeychainAllowed();
+      await initVault({
+        storeInKeychain: useKeychain,
+        storeInKeyfile: !useKeychain,
+        interactive: false,
+      });
+    }
+    const secretKey = `${args.id}_password`;
+    await vaultSet(secretKey, args.secretValue.trim(), {
+      interactive: false,
+      masterKey: args.masterKey,
+    });
+    resolvedSecretRef = `vault://${secretKey}`;
+  }
+
+  const account: AccountConfig = {
+    id: args.id.trim(),
+    label: args.label?.trim() || undefined,
+    provider: args.provider,
+    email: args.email.trim(),
+    username: args.username?.trim() || undefined,
+    authMode: args.authMode,
+    secretRef: args.authMode === 'password' ? resolvedSecretRef : undefined,
+    oauth2:
+      args.authMode === 'oauth2'
+        ? {
+            clientIdRef: args.oauth2?.clientIdRef?.trim() || existing?.oauth2?.clientIdRef || '',
+            clientSecretRef:
+              args.oauth2?.clientSecretRef?.trim() || existing?.oauth2?.clientSecretRef || '',
+            refreshTokenRef:
+              args.oauth2?.refreshTokenRef?.trim() || existing?.oauth2?.refreshTokenRef || '',
+            tokenUrl: args.oauth2?.tokenUrl?.trim() || existing?.oauth2?.tokenUrl,
+          }
+        : undefined,
+    opAccount: args.opAccount?.trim() || undefined,
+    imap: {
+      host: args.imapHost?.trim() || preset.imap.host,
+      port: args.imapPort ?? preset.imap.port,
+      secure: args.imapSecure ?? preset.imap.secure,
+      sendId: args.sendId ?? preset.imap.sendId,
+    },
+    smtp: {
+      host: args.smtpHost?.trim() || preset.smtp.host,
+      port: args.smtpPort ?? preset.smtp.port,
+      secure: args.smtpSecure ?? preset.smtp.secure,
+    },
+    proxy: args.proxy?.trim() || undefined,
+    policy: {
+      ...(existing?.policy || DEFAULT_POLICY),
+      ...(args.policy || {}),
+    },
+    enabled: args.enabled ?? existing?.enabled ?? true,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+  };
+
+  upsertAccount(account);
+  return {
+    account: redactAccountForDisplay(account),
+    vault: await getVaultStatus(),
+  };
+}
+
+export async function handleAppRemoveAccount(args: { id: string }) {
+  const removed = removeAccount(args.id);
+  return { removed, id: args.id };
+}
+
+export async function handleAppUpdatePolicy(args: {
+  id: string;
+  policy: Partial<AccountPolicy>;
+}) {
+  const updated = updateAccountPolicy(args.id, args.policy);
+  return redactAccountForDisplay(updated);
+}
+
+export async function handleAppGoogleImportOAuth(args: {
+  jsonContent?: string;
+  filePath?: string;
+  masterKey?: string;
+}) {
+  let content = args.jsonContent;
+  if (!content && args.filePath) {
+    content = fs.readFileSync(path.resolve(args.filePath), 'utf8');
+  }
+  if (!content) {
+    throw new Error('Provide either jsonContent or filePath.');
+  }
+  const googleOAuthApp = await importGoogleOAuthCredentials(content, {
+    interactive: false,
+    masterKey: args.masterKey,
+  });
+  return {
+    googleOAuthApp,
+    vault: await getVaultStatus(),
+  };
+}
+
+export async function handleAppGoogleOAuthStart(args: {
+  accountId?: string;
+  label?: string;
+  proxy?: string;
+  openBrowser?: boolean;
+}) {
+  const session = await startGoogleOAuthSession({
+    accountId: args.accountId,
+    label: args.label,
+    proxy: args.proxy,
+    openBrowser: args.openBrowser ?? true,
+    interactive: false,
+  });
+  return {
+    sessionId: session.sessionId,
+    status: session.status,
+    authUrl: session.authUrl,
+    redirectUri: session.redirectUri,
+  };
+}
+
+export async function handleAppGoogleOAuthStatus(args: { sessionId: string }) {
+  return getGoogleOAuthSessionStatus(args.sessionId);
+}
+
+export async function handleAppGoogleOAuthCancel(args: { sessionId: string }) {
+  return cancelGoogleOAuthSession(args.sessionId);
+}
+
+export async function dispatchToolCall(
+  name: string,
+  args: Record<string, unknown> = {}
+): Promise<unknown> {
+  switch (name) {
+    case 'list_accounts':
+      return handleListAccounts();
+    case 'test_account':
+      return handleTestAccount(args as Parameters<typeof handleTestAccount>[0]);
+    case 'list_folders':
+      return handleListFolders(args as Parameters<typeof handleListFolders>[0]);
+    case 'search_emails':
+      return handleSearchEmails(args as Parameters<typeof handleSearchEmails>[0]);
+    case 'read_email':
+      return handleReadEmail(args as Parameters<typeof handleReadEmail>[0]);
+    case 'create_draft':
+      return handleCreateDraft(args as Parameters<typeof handleCreateDraft>[0]);
+    case 'send_email':
+      return handleSendEmail(args as Parameters<typeof handleSendEmail>[0]);
+    case 'mark_email':
+      return handleMarkEmail(args as Parameters<typeof handleMarkEmail>[0]);
+    case 'move_email':
+      return handleMoveEmail(args as Parameters<typeof handleMoveEmail>[0]);
+    case 'delete_email':
+      return handleDeleteEmail(args as Parameters<typeof handleDeleteEmail>[0]);
+    case 'open_mail_hub':
+      return handleOpenMailHub(args as Parameters<typeof handleOpenMailHub>[0]);
+    case 'app_get_bootstrap':
+      return handleAppGetBootstrap();
+    case 'app_vault_init':
+      return handleAppVaultInit(args as Parameters<typeof handleAppVaultInit>[0]);
+    case 'app_vault_set':
+      return handleAppVaultSet(args as Parameters<typeof handleAppVaultSet>[0]);
+    case 'app_vault_delete':
+      return handleAppVaultDelete(args as Parameters<typeof handleAppVaultDelete>[0]);
+    case 'app_save_account':
+      return handleAppSaveAccount(args as Parameters<typeof handleAppSaveAccount>[0]);
+    case 'app_remove_account':
+      return handleAppRemoveAccount(args as Parameters<typeof handleAppRemoveAccount>[0]);
+    case 'app_update_policy':
+      return handleAppUpdatePolicy(args as Parameters<typeof handleAppUpdatePolicy>[0]);
+    case 'app_google_import_oauth':
+      return handleAppGoogleImportOAuth(
+        args as Parameters<typeof handleAppGoogleImportOAuth>[0]
+      );
+    case 'app_google_oauth_start':
+      return handleAppGoogleOAuthStart(
+        args as Parameters<typeof handleAppGoogleOAuthStart>[0]
+      );
+    case 'app_google_oauth_status':
+      return handleAppGoogleOAuthStatus(
+        args as Parameters<typeof handleAppGoogleOAuthStatus>[0]
+      );
+    case 'app_google_oauth_cancel':
+      return handleAppGoogleOAuthCancel(
+        args as Parameters<typeof handleAppGoogleOAuthCancel>[0]
+      );
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+}

@@ -1,0 +1,28 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+release/
+desktop/Mail Hub.app/
+
+# Packages & checksums
+*.dmg
+*.sha256
+*.tar.gz
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Local secrets & user data (NEVER commit)
+.env
+.env.*
+client_secret*.json
+vault.enc
+master.key
+accounts.json
+google-oauth-app.json
+*.log
+.vercel/

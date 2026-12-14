@@ -1,0 +1,53 @@
+{
+  "name": "mail-hub",
+  "version": "0.2.0",
+  "description": "Local unified multi-account email client (163, Gmail, IMAP/SMTP) with CLI, MCP App, native macOS Desktop App, and pluggable local secrets.",
+  "license": "MIT",
+  "homepage": "https://mail-hub.ibreez3.top",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ibreez3/mail-hub.git"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "type": "module",
+  "bin": {
+    "mail-hub": "./dist/src/cli.js",
+    "mail-hub-mcp": "./dist/src/mcp.js"
+  },
+  "scripts": {
+    "build:ui": "vite build",
+    "build:backend": "tsc",
+    "build": "npm run build:ui && npm run build:backend",
+    "build:desktop": "bash desktop/macos/build.sh",
+    "build:dmg": "bash desktop/macos/build-dmg.sh",
+    "verify:website": "node --check website/i18n.js",
+    "test": "tsc && MAIL_HUB_DISABLE_KEYCHAIN=1 node --test dist/test/*.test.js",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "commander": "^13.1.0",
+    "imapflow": "^1.0.179",
+    "mailparser": "^3.7.3",
+    "nodemailer": "^6.10.1",
+    "socks": "^2.8.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.1",
+    "@types/mailparser": "^3.4.6",
+    "@types/node": "^22.13.0",
+    "@types/nodemailer": "^6.4.17",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vite-plugin-singlefile": "^2.2.0"
+  }
+}

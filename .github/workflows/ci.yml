@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build UI & backend
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify website i18n script
+        run: npm run verify:website
+
+  macos-dmg-smoke:
+    name: macOS DMG Build Smoke Test
+    needs: test
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build UI & backend
+        run: npm run build
+
+      - name: Build ad-hoc signed macOS DMG (arm64)
+        env:
+          INSTALL_TO_USER_APPS: "0"
+          CODESIGN_IDENTITY: "-"
+          SKIP_NPM_BUILD: "1"
+        run: npm run build:dmg
+
+      - name: Verify DMG & self-contained server startup
+        run: |
+          set -euo pipefail
+          ls -lh release/
+          PATH="/usr/bin:/bin" "desktop/Mail Hub.app/Contents/Resources/app/scripts/run-server.sh" --port 0 --json-ready > ready.log 2> err.log &
+          PID=$!
+          trap 'kill ${PID} 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if [[ -s ready.log ]]; then
+              break
+            fi
+            sleep 0.3
+          done
+          cat ready.log
+          READY_URL="$(node -e "const d = JSON.parse(require('fs').readFileSync('ready.log','utf8').trim().split('\n')[0]); console.log(d.url);")"
+          curl -fsS "${READY_URL}api/health"
+
+      - name: Upload preview DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mail-hub-macos-arm64-preview
+          path: |
+            release/*.dmg
+            release/*.dmg.sha256
+          retention-days: 7

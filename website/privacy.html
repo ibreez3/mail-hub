@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Mail Hub</title>
+  <meta name="description" content="Privacy Policy for Mail Hub: local-first email management, local encrypted credential storage, and Google API Services User Data Policy compliance." />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/i18n.js" defer></script>
+</head>
+<body data-page-title-key="privacy.pageTitle" data-page-desc-key="privacy.pageDesc">
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand" href="/">
+        <img src="/logo.png" alt="Mail Hub Logo" />
+        <span>Mail Hub</span>
+      </a>
+      <div class="nav-right">
+        <nav class="nav-links" aria-label="Main navigation">
+          <a href="/" data-i18n="nav.home">Home</a>
+          <a class="active" href="/privacy" data-i18n="nav.privacy">Privacy Policy</a>
+          <a href="/terms" data-i18n="nav.terms">Terms of Service</a>
+        </nav>
+        <div class="lang-switch" role="group" aria-label="Language switcher">
+          <button type="button" data-set-lang="en" aria-pressed="true" class="is-active">EN</button>
+          <button type="button" data-set-lang="zh" aria-pressed="false">中文</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <article class="doc-card">
+      <h1 data-i18n="privacy.title">Privacy Policy</h1>
+      <div class="doc-meta" data-i18n-html="privacy.meta">
+        Effective Date: December 14, 2026 · Application: Mail Hub · Developer Contact:
+        <a href="mailto:sunyang.iot@gmail.com">sunyang.iot@gmail.com</a>
+      </div>
+
+      <section>
+        <h2 data-i18n="privacy.s1Title">1. Overview &amp; Local-First Architecture</h2>
+        <p data-i18n="privacy.s1P1">
+          Mail Hub is a local-first desktop application, command-line tool, and local MCP server designed to unify multiple email accounts (such as Gmail, NetEase 163 Mail, and custom IMAP/SMTP accounts) on your own computer.
+        </p>
+        <p data-i18n="privacy.s1P2">
+          All connections to mail servers occur directly between your device and your chosen email provider. Mail Hub does not operate any remote cloud backend, telemetry server, or third-party analytics service that collects, stores, proxies, or transmits your emails, contacts, or credentials.
+        </p>
+      </section>
+
+      <section>
+        <h2 data-i18n="privacy.s2Title">2. Google User Data We Access &amp; Purpose</h2>
+        <p data-i18n="privacy.s2P1">When you connect a Gmail account via Google OAuth 2.0, Mail Hub requests only the permissions required for desktop mail client functionality:</p>
+        <ul>
+          <li data-i18n-html="privacy.s2Li1"><strong>Profile &amp; Email Identity (<code>openid</code>, <code>email</code>, <code>profile</code>):</strong> Used strictly to identify the signed-in Gmail address and configure your local account entry.</li>
+          <li data-i18n-html="privacy.s2Li2"><strong>Gmail IMAP/SMTP Access (<code>https://mail.google.com/</code>):</strong> Used strictly on your local device to synchronize folders, list and search messages, read email content, create drafts, mark messages as read/unread, and execute user-initiated move, send, or delete actions when explicitly enabled in your local account policy.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 data-i18n="privacy.s3Title">3. Local Credential Storage &amp; Security</h2>
+        <ul>
+          <li data-i18n-html="privacy.s3Li1">OAuth2 refresh tokens, client credentials, and mail authorization passwords are stored locally on your machine—either encrypted with AES-256-GCM + scrypt inside <code>~/.config/mail-hub/vault.enc</code> (master key optionally protected by macOS Keychain) or referenced via your local 1Password CLI (<code>op://</code>).</li>
+          <li data-i18n-html="privacy.s3Li2">Credentials are never written in plaintext inside <code>accounts.json</code> and are never exposed to external AI models or third-party servers.</li>
+          <li data-i18n-html="privacy.s3Li3">OAuth2 authentication runs locally via an ephemeral loopback callback (<code>127.0.0.1</code>) using PKCE (<code>S256</code>).</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 data-i18n="privacy.s4Title">4. Google API Services User Data Policy — Limited Use Disclosure</h2>
+        <div class="callout emerald">
+          <p data-i18n-html="privacy.s4Callout">
+            Mail Hub’s use and transfer to any other app of information received from Google APIs will adhere to the
+            <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>,
+            including the Limited Use requirements.
+          </p>
+        </div>
+        <ul>
+          <li data-i18n-html="privacy.s4Li1">Mail Hub does <strong>not</strong> sell Google user data or share it with advertisers, data brokers, or unauthorized third parties.</li>
+          <li data-i18n-html="privacy.s4Li2">Mail Hub does <strong>not</strong> use Google Workspace or Gmail user data for advertising or to train generalized artificial intelligence or machine learning models.</li>
+          <li data-i18n="privacy.s4Li3">Human access to your email data does not occur because no email data is transmitted to the developer.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 data-i18n="privacy.s5Title">5. Data Retention, Deletion &amp; Revocation</h2>
+        <ul>
+          <li data-i18n-html="privacy.s5Li1">You retain complete control over your local configuration and tokens. Removing an account inside Mail Hub or deleting the <code>~/.config/mail-hub/</code> directory permanently deletes all locally stored account metadata and encrypted credentials.</li>
+          <li data-i18n-html="privacy.s5Li2">You can revoke Mail Hub’s access to your Google account at any time from <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a>.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2 data-i18n="privacy.s6Title">6. Contact Us</h2>
+        <p data-i18n-html="privacy.s6P1">
+          If you have any questions about this Privacy Policy or Mail Hub’s data practices, please contact:
+          <a href="mailto:sunyang.iot@gmail.com">sunyang.iot@gmail.com</a>.
+        </p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-i18n-html="footer.copy">© 2026 Mail Hub · Contact: <a href="mailto:sunyang.iot@gmail.com">sunyang.iot@gmail.com</a></div>
+      <div class="footer-links">
+        <a href="/" data-i18n="nav.home">Home</a>
+        <a href="/terms" data-i18n="nav.terms">Terms of Service</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
