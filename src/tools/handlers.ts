@@ -54,8 +54,15 @@ import {
   pruneCache,
   vacuumCache,
 } from '../store/repo.js';
-import { getSettings, updateCacheSettings } from '../store/settings.js';
+import { getSettings, updateCacheSettings, updateUpdateSettings } from '../store/settings.js';
 import { getSyncStatus, syncAccount, syncAll } from '../store/sync.js';
+import {
+  cancelUpdateDownload,
+  checkForUpdates,
+  getUpdateStatus,
+  installDownloadedUpdate,
+  startUpdateDownload,
+} from '../updater/index.js';
 import type {
   AccountConfig,
   AccountPolicy,
@@ -65,6 +72,7 @@ import type {
   MailboxScope,
   OutgoingAttachmentInput,
   ProviderType,
+  UpdateSettings,
 } from '../types.js';
 
 const ENGINE_CTX = { interactive: false };
@@ -365,6 +373,7 @@ export async function handleAppGetBootstrap() {
     agentConfigs: getAgentIntegrationConfigs(),
     settings: getSettings(),
     cacheStats: getCacheStats(),
+    updateStatus: getUpdateStatus(),
   };
 }
 
@@ -475,6 +484,51 @@ export async function handleAppUpdateCacheSettings(args: {
   return {
     settings,
     cacheStats: getCacheStats(),
+  };
+}
+
+export async function handleAppUpdateGetStatus() {
+  return {
+    status: getUpdateStatus(),
+    settings: getSettings().update,
+  };
+}
+
+export async function handleAppUpdateCheck(args: {
+  force?: boolean;
+  trigger?: 'manual' | 'auto';
+}) {
+  const status = await checkForUpdates({
+    force: Boolean(args?.force),
+    trigger: args?.trigger === 'auto' ? 'auto' : 'manual',
+  });
+  return {
+    status,
+    settings: getSettings().update,
+  };
+}
+
+export async function handleAppUpdateDownload() {
+  const status = await startUpdateDownload();
+  return { status };
+}
+
+export async function handleAppUpdateCancelDownload() {
+  return { status: cancelUpdateDownload() };
+}
+
+export async function handleAppUpdateInstall() {
+  const status = await installDownloadedUpdate();
+  return { status };
+}
+
+export async function handleAppUpdateSettings(args: {
+  patch: Partial<UpdateSettings>;
+}) {
+  const settings = updateUpdateSettings(args.patch || {});
+  return {
+    settings: settings.update,
+    status: getUpdateStatus(),
   };
 }
 
@@ -767,6 +821,18 @@ export async function dispatchToolCall(
       return handleAppGoogleOAuthCancel(
         args as Parameters<typeof handleAppGoogleOAuthCancel>[0]
       );
+    case 'app_update_get_status':
+      return handleAppUpdateGetStatus();
+    case 'app_update_check':
+      return handleAppUpdateCheck(args as Parameters<typeof handleAppUpdateCheck>[0]);
+    case 'app_update_download':
+      return handleAppUpdateDownload();
+    case 'app_update_cancel_download':
+      return handleAppUpdateCancelDownload();
+    case 'app_update_install':
+      return handleAppUpdateInstall();
+    case 'app_update_settings':
+      return handleAppUpdateSettings(args as Parameters<typeof handleAppUpdateSettings>[0]);
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

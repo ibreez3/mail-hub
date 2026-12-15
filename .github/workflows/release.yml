@@ -217,10 +217,49 @@ jobs:
           EOF
           sed -i "s/\${TAG}/${TAG}/g" "${NOTES_FILE}"
 
+          TAG_ENV="${TAG}" NOTES_PATH="${NOTES_FILE}" GH_REPO_ENV="${GITHUB_REPOSITORY}" node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const tag = process.env.TAG_ENV;
+            const version = tag.replace(/^v/i, "");
+            const repo = process.env.GH_REPO_ENV;
+            const notes = fs.readFileSync(process.env.NOTES_PATH, "utf8");
+            const sums = {};
+            if (fs.existsSync("artifacts/SHA256SUMS.txt")) {
+              for (const line of fs.readFileSync("artifacts/SHA256SUMS.txt", "utf8").split(/\r?\n/)) {
+                const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+                if (m) sums[path.basename(m[2].trim())] = m[1].toLowerCase();
+              }
+            }
+            const dmgs = fs.readdirSync("artifacts").filter((f) => f.endsWith(".dmg"));
+            const pick = (needle) => {
+              const filename = dmgs.find((f) => f.includes(needle));
+              if (!filename) return undefined;
+              return {
+                filename,
+                url: `https://github.com/${repo}/releases/download/${tag}/${filename}`,
+                sha256: sums[filename] || "",
+                size: fs.statSync(path.join("artifacts", filename)).size
+              };
+            };
+            const manifest = {
+              version,
+              tag,
+              publishedAt: new Date().toISOString(),
+              notes,
+              releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
+              assets: {
+                arm64: pick("-arm64.dmg"),
+                x64: pick("-x64.dmg")
+              }
+            };
+            fs.writeFileSync("artifacts/latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+
           if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt -R "${GITHUB_REPOSITORY}" --clobber
+            gh release upload "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt artifacts/latest.json -R "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt \
+            gh release create "${TAG}" artifacts/*.dmg artifacts/SHA256SUMS.txt artifacts/latest.json \
               -R "${GITHUB_REPOSITORY}" \
               --title "Mail Hub ${TAG}" \
               --notes-file "${NOTES_FILE}"

@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
   private var webView: WKWebView!
   private var serverProcess: Process?
   private var stderrPipe: Pipe?
+  private var sigtermSource: DispatchSourceSignal?
   private var loaded = false
 
   private func resolveRunServerPath() -> String? {
@@ -37,9 +38,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    setupSignalHandlers()
     setupMenus()
     setupWindow()
     startBackendServer()
+  }
+
+  private func setupSignalHandlers() {
+    signal(SIGTERM, SIG_IGN)
+    let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    src.setEventHandler {
+      NSApp.terminate(nil)
+    }
+    src.resume()
+    self.sigtermSource = src
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -58,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     mainMenu.addItem(appMenuItem)
     let appMenu = NSMenu()
     appMenu.addItem(withTitle: "关于 Mail Hub", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
     appMenu.addItem(NSMenuItem.separator())
     appMenu.addItem(withTitle: "隐藏 Mail Hub", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     appMenu.addItem(NSMenuItem.separator())
@@ -92,6 +105,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
   @objc private func reloadWebView() {
     webView.reload()
+  }
+
+  @objc private func checkForUpdatesFromMenu() {
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    webView.evaluateJavaScript(
+      "window.dispatchEvent(new CustomEvent('mail-hub:open-updates', { detail: { triggerCheck: true } }));",
+      completionHandler: nil
+    )
   }
 
   private func setupWindow() {
@@ -129,6 +151,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/bash")
     process.arguments = [runServerPath, "--port", "0", "--json-ready"]
+
+    var env = ProcessInfo.processInfo.environment
+    env["MAIL_HUB_APP_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+    if Bundle.main.bundlePath.hasSuffix(".app") {
+      env["MAIL_HUB_APP_BUNDLE_PATH"] = Bundle.main.bundlePath
+    }
+    if let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+      env["MAIL_HUB_APP_VERSION"] = appVersion
+    }
+    process.environment = env
 
     let stdoutPipe = Pipe()
     let errPipe = Pipe()

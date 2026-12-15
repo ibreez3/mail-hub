@@ -18,8 +18,14 @@ import {
   handleAppOpenExternal,
   handleAppRemoveAccount,
   handleAppSaveAccount,
+  handleAppUpdateCancelDownload,
   handleAppUpdateCacheSettings,
+  handleAppUpdateCheck,
+  handleAppUpdateDownload,
+  handleAppUpdateGetStatus,
+  handleAppUpdateInstall,
   handleAppUpdatePolicy,
+  handleAppUpdateSettings,
   handleAppVaultDelete,
   handleAppVaultInit,
   handleAppVaultSet,
@@ -940,6 +946,121 @@ export function createMailHubMcpServer(): McpServer {
     async (args) => {
       try {
         return okResult(await handleAppGoogleOAuthCancel(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_get_status',
+    {
+      title: 'Get App Update Status',
+      description: 'App-only tool to inspect current update state and preferences.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleAppUpdateGetStatus());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_check',
+    {
+      title: 'Check for App Updates',
+      description: 'App-only tool to check GitHub Releases or custom feed for updates.',
+      inputSchema: {
+        force: z.boolean().optional(),
+        trigger: z.enum(['manual', 'auto']).optional(),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppUpdateCheck(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_download',
+    {
+      title: 'Download Verified Update DMG',
+      description: 'App-only tool to start downloading and SHA-256 verifying the latest DMG.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleAppUpdateDownload());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_cancel_download',
+    {
+      title: 'Cancel Active Update Download',
+      description: 'App-only tool to abort an in-progress update download.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleAppUpdateCancelDownload());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_install',
+    {
+      title: 'Install Update and Relaunch',
+      description: 'App-only tool to verify and atomically replace Mail Hub.app on macOS.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleAppUpdateInstall());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_settings',
+    {
+      title: 'Update Auto-Update Preferences',
+      description: 'App-only tool to save update behavior, interval, proxy, or feed settings.',
+      inputSchema: {
+        patch: z.object({
+          autoCheck: z.boolean().optional(),
+          behavior: z.enum(['notify', 'auto_download']).optional(),
+          checkIntervalHours: z.number().int().min(1).max(168).optional(),
+          feedUrl: z.string().optional(),
+          mirrorBaseUrl: z.string().optional(),
+          proxy: z.string().optional(),
+          skippedVersion: z.string().optional(),
+        }),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppUpdateSettings(args));
       } catch (err) {
         return errResult(err);
       }

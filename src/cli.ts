@@ -38,6 +38,7 @@ import {
 } from './store/repo.js';
 import { getSettings, updateCacheSettings } from './store/settings.js';
 import { syncAccount, syncAll } from './store/sync.js';
+import { checkForUpdates, startUpdateDownload } from './updater/index.js';
 import { DEFAULT_POLICY, getProviderPreset } from './mail/presets.js';
 import {
   importGoogleOAuthCredentials,
@@ -848,6 +849,57 @@ program
         process.exit(1);
       }
       process.stdout.write(`Launched ${appBundle}\n`);
+    });
+  });
+
+program
+  .command('update')
+  .description('Check for Mail Hub updates (and optionally download the verified DMG)')
+  .option('--check', 'Check for updates (default action)')
+  .option('--download', 'Download and SHA-256 verify the update package if available')
+  .option('--feed <url>', 'Override custom latest.json URL')
+  .option('--proxy <url>', 'Override proxy URL (e.g. socks5://127.0.0.1:7890)')
+  .option('--mirror <url>', 'Override GitHub download mirror prefix')
+  .action(async (opts) => {
+    let status = await checkForUpdates({
+      trigger: 'manual',
+      force: true,
+      overrides: {
+        feedUrl: opts.feed,
+        proxy: opts.proxy,
+        mirrorBaseUrl: opts.mirror,
+      },
+    });
+
+    if (
+      opts.download &&
+      (status.phase === 'available' || status.phase === 'ready_to_install') &&
+      status.latest?.asset
+    ) {
+      status = await startUpdateDownload();
+    }
+
+    outputData(status, isJson(), () => {
+      process.stdout.write(`Current version: v${status.currentVersion} (${status.platform}/${status.arch})\n`);
+      process.stdout.write(`Status: ${status.phase}${status.source ? ` [${status.source}]` : ''}\n`);
+      if (status.latest) {
+        process.stdout.write(`Latest version: v${status.latest.version} (${status.latest.tag})\n`);
+        if (status.latest.asset) {
+          process.stdout.write(`DMG asset: ${status.latest.asset.filename}\n`);
+        }
+        if (status.latest.releaseUrl) {
+          process.stdout.write(`Release URL: ${status.latest.releaseUrl}\n`);
+        }
+      }
+      if (status.downloadedFilePath) {
+        process.stdout.write(`Downloaded & verified: ${status.downloadedFilePath}\n`);
+        if (status.verifiedSha256) {
+          process.stdout.write(`SHA-256: ${status.verifiedSha256}\n`);
+        }
+      }
+      if (status.error) {
+        process.stderr.write(`Error: ${status.error}\n`);
+      }
     });
   });
 

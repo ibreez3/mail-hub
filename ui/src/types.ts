@@ -94,9 +94,69 @@ export interface CacheSettings {
   staleAfterSeconds: number;
 }
 
+export type UpdateBehavior = 'notify' | 'auto_download';
+
+export interface UpdateSettings {
+  autoCheck: boolean;
+  behavior: UpdateBehavior;
+  checkIntervalHours: number;
+  feedUrl?: string;
+  mirrorBaseUrl?: string;
+  proxy?: string;
+  skippedVersion?: string;
+}
+
+export interface ReleaseAssetInfo {
+  filename: string;
+  url: string;
+  sha256: string;
+  size?: number;
+}
+
+export type UpdateStatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_install'
+  | 'installing'
+  | 'error';
+
+export interface UpdateStatus {
+  currentVersion: string;
+  platform: string;
+  arch: string;
+  installMode: 'macos-app' | 'source';
+  appBundlePath?: string;
+  canAutoInstall: boolean;
+  phase: UpdateStatePhase;
+  checkedAt: number | null;
+  source?: 'custom-feed' | 'github-latest-json' | 'github-api';
+  latest?: {
+    version: string;
+    tag: string;
+    publishedAt?: string;
+    notes?: string;
+    releaseUrl?: string;
+    asset?: ReleaseAssetInfo;
+  };
+  progress?: {
+    downloadedBytes: number;
+    totalBytes: number;
+    percent: number;
+    bytesPerSecond: number;
+  };
+  downloadedFilePath?: string;
+  verifiedSha256?: string;
+  error?: string;
+}
+
 export interface AppSettings {
   version: 1;
   cache: CacheSettings;
+  update: UpdateSettings;
 }
 
 export interface CacheStats {
@@ -129,6 +189,7 @@ export interface BootstrapPayload {
   agentConfigs: AgentIntegrationConfigs;
   settings: AppSettings;
   cacheStats: CacheStats;
+  updateStatus?: UpdateStatus;
 }
 
 export type FolderRole =

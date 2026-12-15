@@ -1,17 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Inbox, KeyRound, Mail } from 'lucide-react';
 import { bridge } from './bridge.js';
-import { AccountsView } from './components/AccountsView.js';
+import { AccountsView, type SettingsSection } from './components/AccountsView.js';
 import { AgentsView } from './components/AgentsView.js';
 import { MailView } from './components/mail/MailView.js';
-import type { BootstrapPayload, ViewTab } from './types.js';
+import type { BootstrapPayload, UpdateStatus, ViewTab } from './types.js';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<ViewTab>('inbox');
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | undefined>(undefined);
+  const [requestedSettingsSection, setRequestedSettingsSection] =
+    useState<SettingsSection | null>(null);
+  const [updateCheckNonce, setUpdateCheckNonce] = useState(0);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const startupCheckDoneRef = useRef(false);
+  const prevPhaseRef = useRef<string | undefined>(undefined);
 
   const showNotify = useCallback((text: string, isError = false) => {
     setToast({ text, isError });
@@ -24,6 +31,13 @@ export const App: React.FC = () => {
     try {
       const data = await bridge.callTool<BootstrapPayload>('app_get_bootstrap', {});
       setBootstrap(data);
+      if (data.updateStatus) {
+        setUpdateStatus((prev) =>
+          prev && (prev.phase === 'downloading' || prev.phase === 'verifying' || prev.phase === 'installing')
+            ? prev
+            : data.updateStatus
+        );
+      }
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -37,6 +51,9 @@ export const App: React.FC = () => {
       if (initial && typeof initial === 'object' && 'accounts' in initial) {
         const payload = initial as BootstrapPayload;
         setBootstrap(payload);
+        if (payload.updateStatus) {
+          setUpdateStatus(payload.updateStatus);
+        }
         if (payload.initialView) {
           setTab(payload.initialView);
         }
@@ -54,6 +71,77 @@ export const App: React.FC = () => {
 
     return unsub;
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    const onOpenUpdates = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ triggerCheck?: boolean }>).detail;
+      setTab('accounts');
+      setRequestedSettingsSection('updates');
+      if (detail?.triggerCheck) {
+        setUpdateCheckNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener('mail-hub:open-updates', onOpenUpdates);
+    return () => window.removeEventListener('mail-hub:open-updates', onOpenUpdates);
+  }, []);
+
+  // Silent startup auto-check
+  useEffect(() => {
+    if (!bootstrap || startupCheckDoneRef.current) return;
+    startupCheckDoneRef.current = true;
+    const updSettings = bootstrap.settings?.update;
+    if (!updSettings?.autoCheck) return;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await bridge.callTool<{ status: UpdateStatus }>('app_update_check', {
+          trigger: 'auto',
+          force: false,
+        });
+        setUpdateStatus(res.status);
+      } catch {
+        // Silent failure on automatic background check
+      }
+    }, 4000);
+
+    return () => window.clearTimeout(timer);
+  }, [bootstrap]);
+
+  // Poll download/verify/install progress
+  useEffect(() => {
+    const phase = updateStatus?.phase;
+    if (phase !== 'downloading' && phase !== 'verifying' && phase !== 'installing') {
+      return;
+    }
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await bridge.callTool<{ status: UpdateStatus }>('app_update_get_status', {});
+        setUpdateStatus(res.status);
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 900);
+    return () => window.clearInterval(timer);
+  }, [updateStatus?.phase]);
+
+  // Notify when background download completes and is ready to install
+  useEffect(() => {
+    const curr = updateStatus?.phase;
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = curr;
+    if ((prev === 'downloading' || prev === 'verifying') && curr === 'ready_to_install') {
+      showNotify(
+        `Mail Hub v${updateStatus?.latest?.version || ''} 已下载并校验完成，可在「关于与更新」中一键重启更新`
+      );
+    }
+  }, [updateStatus?.phase, updateStatus?.latest?.version, showNotify]);
+
+  const skippedVersion = bootstrap?.settings?.update?.skippedVersion;
+  const hasUpdateDot =
+    updateStatus?.phase === 'ready_to_install' ||
+    (updateStatus?.phase === 'available' &&
+      updateStatus?.latest?.version &&
+      updateStatus.latest.version !== skippedVersion);
 
   return (
     <div className="app-shell">
@@ -76,6 +164,7 @@ export const App: React.FC = () => {
         >
           <KeyRound size={18} />
           <span>账号密钥</span>
+          {hasUpdateDot && <span className="rail-dot" title="有可用更新" />}
         </button>
 
         <button
@@ -87,6 +176,20 @@ export const App: React.FC = () => {
         </button>
 
         <div className="rail-spacer" />
+
+        {updateStatus?.phase === 'ready_to_install' && (
+          <button
+            type="button"
+            className="update-ready-pill"
+            title="点击前往「关于与更新」重启并完成更新"
+            onClick={() => {
+              setTab('accounts');
+              setRequestedSettingsSection('updates');
+            }}
+          >
+            更新就绪
+          </button>
+        )}
 
         <div className="mode-pill" title={`运行模式: ${bridge.getMode()}`}>
           {bridge.getMode() === 'desktop' ? 'Desktop' : 'MCP App'}
@@ -117,6 +220,11 @@ export const App: React.FC = () => {
                 bootstrap={bootstrap}
                 onRefresh={loadBootstrap}
                 onNotify={showNotify}
+                updateStatus={updateStatus}
+                onUpdateStatusChange={setUpdateStatus}
+                requestedSection={requestedSettingsSection}
+                onClearRequestedSection={() => setRequestedSettingsSection(null)}
+                updateCheckNonce={updateCheckNonce}
               />
             )}
             {tab === 'agents' && (
