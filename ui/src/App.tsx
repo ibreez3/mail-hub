@@ -3,7 +3,7 @@ import { Bot, Inbox, KeyRound, Mail } from 'lucide-react';
 import { bridge } from './bridge.js';
 import { AccountsView } from './components/AccountsView.js';
 import { AgentsView } from './components/AgentsView.js';
-import { InboxView } from './components/InboxView.js';
+import { MailView } from './components/mail/MailView.js';
 import type { BootstrapPayload, ViewTab } from './types.js';
 
 export const App: React.FC = () => {
@@ -106,7 +106,7 @@ export const App: React.FC = () => {
         ) : bootstrap ? (
           <>
             {tab === 'inbox' && (
-              <InboxView
+              <MailView
                 accounts={bootstrap.accounts}
                 onNotify={showNotify}
                 onGoAccounts={() => setTab('accounts')}

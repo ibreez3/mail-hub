@@ -24,5 +24,8 @@ vault.enc
 master.key
 accounts.json
 google-oauth-app.json
+*.db
+*.db-wal
+*.db-shm
 *.log
 .vercel/

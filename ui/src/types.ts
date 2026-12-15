@@ -81,6 +81,41 @@ export interface AgentIntegrationConfigs {
   cursor: string;
 }
 
+export interface CacheSettings {
+  enabled: boolean;
+  initialSyncCount: number;
+  olderPageSize: number;
+  prefetchBodyCount: number;
+  maxPrefetchBodyBytes: number;
+  maxCachedAttachmentBytes: number;
+  maxInlineImageBytes: number;
+  bodyRetentionDays: number;
+  maxCacheMB: number;
+  staleAfterSeconds: number;
+}
+
+export interface AppSettings {
+  version: 1;
+  cache: CacheSettings;
+}
+
+export interface CacheStats {
+  dbPath: string;
+  dbBytes: number;
+  walBytes: number;
+  totalDiskBytes: number;
+  messagesCount: number;
+  bodiesCount: number;
+  blobsCount: number;
+  rawTextBytes: number;
+  compressedTextBytes: number;
+  rawHtmlBytes: number;
+  compressedHtmlBytes: number;
+  rawBlobBytes: number;
+  compressedBlobBytes: number;
+  compressionRatio: number;
+}
+
 export interface BootstrapPayload {
   initialView?: ViewTab;
   configDir: string;
@@ -92,14 +127,77 @@ export interface BootstrapPayload {
   onePassword: OnePasswordStatus;
   googleOAuthApp: GoogleOAuthAppStatus;
   agentConfigs: AgentIntegrationConfigs;
+  settings: AppSettings;
+  cacheStats: CacheStats;
 }
+
+export type FolderRole =
+  | 'inbox'
+  | 'drafts'
+  | 'sent'
+  | 'junk'
+  | 'trash'
+  | 'archive'
+  | 'all'
+  | 'flagged'
+  | 'important';
+
+export type MailboxScope =
+  | 'inbox'
+  | 'sent'
+  | 'drafts'
+  | 'junk'
+  | 'trash'
+  | 'archive'
+  | 'flagged'
+  | 'today'
+  | 'unread';
 
 export interface FolderInfo {
   path: string;
   name: string;
+  delimiter?: string;
   specialUse?: string;
+  role?: FolderRole | null;
+  displayName?: string;
+  selectable?: boolean;
   messages?: number;
   unseen?: number;
+  cachedCount?: number;
+  oldestSyncedUid?: number | null;
+  lastSyncAt?: number | null;
+}
+
+export interface SyncAccountStatus {
+  accountId: string;
+  state: 'idle' | 'syncing' | 'error';
+  progress?: {
+    folder: string;
+    index: number;
+    total: number;
+  };
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface AccountMailboxOverview {
+  accountId: string;
+  label?: string;
+  email: string;
+  provider: ProviderType;
+  enabled: boolean;
+  folders: FolderInfo[];
+  sync: SyncAccountStatus;
+}
+
+export interface MailboxOverview {
+  unified: {
+    inboxUnread: number;
+    flagged: number;
+    today: number;
+    draftsCount: number;
+  };
+  accounts: AccountMailboxOverview[];
 }
 
 export interface AddressInfo {
@@ -115,10 +213,14 @@ export interface EmailSummary {
   subject: string;
   from: AddressInfo[];
   to: AddressInfo[];
+  cc?: AddressInfo[];
   date?: string;
   flags: string[];
   seen: boolean;
   flagged: boolean;
+  answered?: boolean;
+  hasAttachments?: boolean;
+  preview?: string;
   size?: number;
 }
 
@@ -128,6 +230,8 @@ export interface AttachmentMeta {
   contentType: string;
   size: number;
   contentDisposition?: string;
+  contentId?: string;
+  inline?: boolean;
 }
 
 export interface EmailDetail extends EmailSummary {
@@ -139,4 +243,10 @@ export interface EmailDetail extends EmailSummary {
   htmlBodyIncluded: boolean;
   truncated: boolean;
   attachments: AttachmentMeta[];
+  fromCache?: boolean;
+}
+
+export interface MessageViewResult {
+  detail: EmailDetail;
+  html?: string;
 }

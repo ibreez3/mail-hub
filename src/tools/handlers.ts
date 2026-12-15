@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,14 +15,18 @@ import {
   upsertAccount,
 } from '../config.js';
 import {
+  archiveFolderFor,
   createAccountDraft,
   deleteAccountEmail,
+  getAttachmentData,
+  getMailboxOverview,
+  getMessageView,
+  junkFolderFor,
   listAccountFolders,
+  listEmails,
   markAccountEmail,
   moveAccountEmail,
   readAccountEmail,
-  searchAccountEmails,
-  searchAllAccounts,
   sendAccountEmail,
   testAccountConnection,
 } from '../mail/client.js';
@@ -41,9 +47,28 @@ import {
   vaultExists,
   vaultSet,
 } from '../secrets/vault.js';
-import type { AccountConfig, AccountPolicy, AuthMode, ProviderType } from '../types.js';
+import {
+  clearCache,
+  deleteAccountCache,
+  getCacheStats,
+  pruneCache,
+  vacuumCache,
+} from '../store/repo.js';
+import { getSettings, updateCacheSettings } from '../store/settings.js';
+import { getSyncStatus, syncAccount, syncAll } from '../store/sync.js';
+import type {
+  AccountConfig,
+  AccountPolicy,
+  AuthMode,
+  CacheSettings,
+  ForwardFromInput,
+  MailboxScope,
+  OutgoingAttachmentInput,
+  ProviderType,
+} from '../types.js';
 
 const ENGINE_CTX = { interactive: false };
+const MAX_INLINE_PREVIEW_BYTES = 15 * 1024 * 1024;
 
 export function getAgentIntegrationConfigs() {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -110,35 +135,85 @@ export async function handleListFolders(args: { account: string }) {
   return { account: args.account, folders };
 }
 
+export async function handleListMailboxes(args: { account?: string } = {}) {
+  return getMailboxOverview(args.account);
+}
+
+export async function handleSyncMailbox(args: {
+  account?: string;
+  folder?: string;
+  olderPage?: boolean;
+  wait?: boolean;
+}) {
+  const acct = args.account?.trim();
+  const wait = args.wait ?? true;
+
+  if (!acct || acct.toLowerCase() === 'all') {
+    return syncAll({
+      wait,
+      folders: args.folder ? [args.folder] : undefined,
+      olderPage: Boolean(args.olderPage),
+    });
+  }
+
+  if (!wait) {
+    syncAccount(acct, {
+      folders: args.folder ? [args.folder] : undefined,
+      olderPage: Boolean(args.olderPage),
+    }).catch(() => {});
+    return {
+      started: true,
+      accounts: [acct],
+    };
+  }
+
+  return syncAccount(acct, {
+    folders: args.folder ? [args.folder] : undefined,
+    olderPage: Boolean(args.olderPage),
+  });
+}
+
+export async function handleGetSyncStatus() {
+  return { statuses: getSyncStatus() };
+}
+
 export async function handleSearchEmails(args: {
   account?: string;
   folder?: string;
+  mailbox?: MailboxScope;
   query?: string;
   from?: string;
   to?: string;
   subject?: string;
   unseenOnly?: boolean;
+  flaggedOnly?: boolean;
+  hasAttachments?: boolean;
   since?: string;
   before?: string;
   limit?: number;
+  offset?: number;
+  source?: 'auto' | 'cache' | 'server';
 }) {
-  const searchOpts = {
-    folder: args.folder || 'INBOX',
-    query: args.query,
-    from: args.from,
-    to: args.to,
-    subject: args.subject,
-    unseenOnly: args.unseenOnly,
-    since: args.since,
-    before: args.before,
-    limit: args.limit ?? 20,
-  };
-
-  if (!args.account || args.account.toLowerCase() === 'all') {
-    return searchAllAccounts(searchOpts, ENGINE_CTX);
-  }
-  const emails = await searchAccountEmails(args.account, searchOpts, ENGINE_CTX);
-  return { account: args.account, count: emails.length, emails, errors: [] };
+  return listEmails(
+    args.account,
+    {
+      folder: args.folder,
+      mailbox: args.mailbox,
+      query: args.query,
+      from: args.from,
+      to: args.to,
+      subject: args.subject,
+      unseenOnly: args.unseenOnly,
+      flaggedOnly: args.flaggedOnly,
+      hasAttachments: args.hasAttachments,
+      since: args.since,
+      before: args.before,
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
+      source: args.source ?? 'auto',
+    },
+    ENGINE_CTX
+  );
 }
 
 export async function handleReadEmail(args: {
@@ -146,13 +221,40 @@ export async function handleReadEmail(args: {
   uid: number;
   folder?: string;
   maxBodyChars?: number;
+  format?: 'text' | 'html' | 'both';
 }) {
   return readAccountEmail(
     args.account,
     args.uid,
-    { folder: args.folder || 'INBOX', maxBodyChars: args.maxBodyChars ?? 20_000 },
+    {
+      folder: args.folder || 'INBOX',
+      maxBodyChars: args.maxBodyChars ?? 20_000,
+      format: args.format ?? 'text',
+    },
     ENGINE_CTX
   );
+}
+
+export async function handleGetAttachment(args: {
+  account: string;
+  uid: number;
+  index: number;
+  folder?: string;
+  saveDir?: string;
+}) {
+  const { saveAttachment } = await import('../mail/client.js');
+  return saveAttachment(
+    args.account,
+    args.folder || 'INBOX',
+    args.uid,
+    args.index,
+    args.saveDir,
+    ENGINE_CTX
+  );
+}
+
+export async function handleCacheStats() {
+  return getCacheStats();
 }
 
 export async function handleCreateDraft(args: {
@@ -165,6 +267,8 @@ export async function handleCreateDraft(args: {
   bcc?: string | string[];
   inReplyTo?: string;
   references?: string[];
+  attachments?: OutgoingAttachmentInput[];
+  forwardFrom?: ForwardFromInput;
 }) {
   const { account, ...draftInput } = args;
   return createAccountDraft(account, draftInput, ENGINE_CTX);
@@ -180,6 +284,8 @@ export async function handleSendEmail(args: {
   bcc?: string | string[];
   inReplyTo?: string;
   references?: string[];
+  attachments?: OutgoingAttachmentInput[];
+  forwardFrom?: ForwardFromInput;
 }) {
   const { account, ...sendInput } = args;
   getAccount(account);
@@ -207,7 +313,13 @@ export async function handleMoveEmail(args: {
   fromFolder: string;
   toFolder: string;
 }) {
-  return moveAccountEmail(args.account, args.uid, args.fromFolder, args.toFolder, ENGINE_CTX);
+  let targetFolder = args.toFolder;
+  if (targetFolder === '@archive') {
+    targetFolder = await archiveFolderFor(args.account, ENGINE_CTX);
+  } else if (targetFolder === '@junk') {
+    targetFolder = await junkFolderFor(args.account, ENGINE_CTX);
+  }
+  return moveAccountEmail(args.account, args.uid, args.fromFolder, targetFolder, ENGINE_CTX);
 }
 
 export async function handleDeleteEmail(args: {
@@ -251,6 +363,118 @@ export async function handleAppGetBootstrap() {
     onePassword,
     googleOAuthApp: getGoogleOAuthAppStatus(),
     agentConfigs: getAgentIntegrationConfigs(),
+    settings: getSettings(),
+    cacheStats: getCacheStats(),
+  };
+}
+
+export async function handleAppGetMessageView(args: {
+  account: string;
+  uid: number;
+  folder?: string;
+}) {
+  return getMessageView(args.account, args.folder || 'INBOX', args.uid, ENGINE_CTX);
+}
+
+export async function handleAppGetAttachmentData(args: {
+  account: string;
+  uid: number;
+  index: number;
+  folder?: string;
+}) {
+  const data = await getAttachmentData(
+    args.account,
+    args.folder || 'INBOX',
+    args.uid,
+    args.index,
+    ENGINE_CTX
+  );
+  if (data.size > MAX_INLINE_PREVIEW_BYTES) {
+    throw new Error('附件超过 15 MB，请使用「存储」保存到本地后打开。');
+  }
+  return {
+    filename: data.filename,
+    contentType: data.contentType,
+    size: data.size,
+    contentBase64: data.content.toString('base64'),
+  };
+}
+
+export async function handleAppOpenAttachment(args: {
+  account: string;
+  uid: number;
+  index: number;
+  folder?: string;
+}) {
+  const data = await getAttachmentData(
+    args.account,
+    args.folder || 'INBOX',
+    args.uid,
+    args.index,
+    ENGINE_CTX
+  );
+  const subDir = path.join(os.tmpdir(), 'mail-hub-attachments', crypto.randomBytes(6).toString('hex'));
+  fs.mkdirSync(subDir, { recursive: true, mode: 0o700 });
+  const filePath = path.join(subDir, data.filename);
+  fs.writeFileSync(filePath, data.content, { mode: 0o600 });
+
+  if (process.platform === 'darwin') {
+    execFile('open', [filePath], () => {});
+    return { opened: true, path: filePath, filename: data.filename };
+  }
+  return { opened: false, path: filePath, filename: data.filename };
+}
+
+export async function handleAppOpenExternal(args: { url: string }) {
+  let parsed: URL;
+  try {
+    parsed = new URL(args.url);
+  } catch {
+    throw new Error('Invalid URL.');
+  }
+  const allowed = parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
+  if (!allowed) {
+    throw new Error(`Unsupported URL protocol '${parsed.protocol}'. Only http, https, and mailto are allowed.`);
+  }
+  if (process.platform === 'darwin') {
+    execFile('open', [parsed.toString()], () => {});
+    return { opened: true, url: parsed.toString() };
+  }
+  if (process.platform === 'linux') {
+    execFile('xdg-open', [parsed.toString()], () => {});
+    return { opened: true, url: parsed.toString() };
+  }
+  return { opened: false, url: parsed.toString() };
+}
+
+export async function handleAppCacheMaintenance(args: {
+  action: 'prune' | 'vacuum' | 'clear';
+  account?: string;
+}) {
+  let result: unknown;
+  if (args.action === 'prune') {
+    result = pruneCache(getSettings().cache);
+  } else if (args.action === 'vacuum') {
+    result = vacuumCache();
+  } else if (args.action === 'clear') {
+    result = clearCache(args.account);
+  } else {
+    throw new Error(`Unsupported cache maintenance action: ${String(args.action)}`);
+  }
+  return {
+    action: args.action,
+    result,
+    cacheStats: getCacheStats(),
+  };
+}
+
+export async function handleAppUpdateCacheSettings(args: {
+  patch: Partial<CacheSettings>;
+}) {
+  const settings = updateCacheSettings(args.patch || {});
+  return {
+    settings,
+    cacheStats: getCacheStats(),
   };
 }
 
@@ -399,6 +623,9 @@ export async function handleAppSaveAccount(args: {
 
 export async function handleAppRemoveAccount(args: { id: string }) {
   const removed = removeAccount(args.id);
+  if (removed) {
+    deleteAccountCache(args.id);
+  }
   return { removed, id: args.id };
 }
 
@@ -472,10 +699,20 @@ export async function dispatchToolCall(
       return handleTestAccount(args as Parameters<typeof handleTestAccount>[0]);
     case 'list_folders':
       return handleListFolders(args as Parameters<typeof handleListFolders>[0]);
+    case 'list_mailboxes':
+      return handleListMailboxes(args as Parameters<typeof handleListMailboxes>[0]);
+    case 'sync_mailbox':
+      return handleSyncMailbox(args as Parameters<typeof handleSyncMailbox>[0]);
+    case 'get_sync_status':
+      return handleGetSyncStatus();
     case 'search_emails':
       return handleSearchEmails(args as Parameters<typeof handleSearchEmails>[0]);
     case 'read_email':
       return handleReadEmail(args as Parameters<typeof handleReadEmail>[0]);
+    case 'get_attachment':
+      return handleGetAttachment(args as Parameters<typeof handleGetAttachment>[0]);
+    case 'cache_stats':
+      return handleCacheStats();
     case 'create_draft':
       return handleCreateDraft(args as Parameters<typeof handleCreateDraft>[0]);
     case 'send_email':
@@ -490,6 +727,18 @@ export async function dispatchToolCall(
       return handleOpenMailHub(args as Parameters<typeof handleOpenMailHub>[0]);
     case 'app_get_bootstrap':
       return handleAppGetBootstrap();
+    case 'app_get_message_view':
+      return handleAppGetMessageView(args as Parameters<typeof handleAppGetMessageView>[0]);
+    case 'app_get_attachment_data':
+      return handleAppGetAttachmentData(args as Parameters<typeof handleAppGetAttachmentData>[0]);
+    case 'app_open_attachment':
+      return handleAppOpenAttachment(args as Parameters<typeof handleAppOpenAttachment>[0]);
+    case 'app_open_external':
+      return handleAppOpenExternal(args as Parameters<typeof handleAppOpenExternal>[0]);
+    case 'app_cache_maintenance':
+      return handleAppCacheMaintenance(args as Parameters<typeof handleAppCacheMaintenance>[0]);
+    case 'app_update_cache_settings':
+      return handleAppUpdateCacheSettings(args as Parameters<typeof handleAppUpdateCacheSettings>[0]);
     case 'app_vault_init':
       return handleAppVaultInit(args as Parameters<typeof handleAppVaultInit>[0]);
     case 'app_vault_set':

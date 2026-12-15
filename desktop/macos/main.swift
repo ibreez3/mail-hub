@@ -240,6 +240,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     let res = alert.runModal()
     completionHandler(res == .alertFirstButtonReturn)
   }
+
+  func webView(
+    _ webView: WKWebView,
+    runOpenPanelWith parameters: WKOpenPanelParameters,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping ([URL]?) -> Void
+  ) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.begin { response in
+      if response == .OK {
+        completionHandler(panel.urls)
+      } else {
+        completionHandler(nil)
+      }
+    }
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction,
+    windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if let url = navigationAction.request.url,
+       let scheme = url.scheme?.lowercased(),
+       (scheme == "http" || scheme == "https" || scheme == "mailto") {
+      NSWorkspace.shared.open(url)
+    }
+    return nil
+  }
 }
 
 let app = NSApplication.shared

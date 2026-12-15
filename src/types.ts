@@ -74,12 +74,43 @@ export interface RedactedAccountInfo {
   createdAt: string;
 }
 
+export type FolderRole =
+  | 'inbox'
+  | 'drafts'
+  | 'sent'
+  | 'junk'
+  | 'trash'
+  | 'archive'
+  | 'all'
+  | 'flagged'
+  | 'important';
+
+export type MailboxScope =
+  | 'inbox'
+  | 'sent'
+  | 'drafts'
+  | 'junk'
+  | 'trash'
+  | 'archive'
+  | 'flagged'
+  | 'today'
+  | 'unread';
+
 export interface FolderInfo {
   path: string;
   name: string;
+  delimiter?: string;
   specialUse?: string;
+  role?: FolderRole | null;
+  displayName?: string;
+  selectable?: boolean;
   messages?: number;
   unseen?: number;
+  uidValidity?: number;
+  uidNext?: number;
+  cachedCount?: number;
+  oldestSyncedUid?: number | null;
+  lastSyncAt?: number | null;
 }
 
 export interface AddressInfo {
@@ -95,10 +126,14 @@ export interface EmailSummary {
   subject: string;
   from: AddressInfo[];
   to: AddressInfo[];
+  cc?: AddressInfo[];
   date?: string;
   flags: string[];
   seen: boolean;
   flagged: boolean;
+  answered?: boolean;
+  hasAttachments?: boolean;
+  preview?: string;
   size?: number;
 }
 
@@ -108,6 +143,8 @@ export interface AttachmentMeta {
   contentType: string;
   size: number;
   contentDisposition?: string;
+  contentId?: string;
+  inline?: boolean;
 }
 
 export interface EmailDetail extends EmailSummary {
@@ -116,21 +153,47 @@ export interface EmailDetail extends EmailSummary {
   inReplyTo?: string;
   references?: string[];
   textBody: string;
+  htmlBody?: string;
   htmlBodyIncluded: boolean;
   truncated: boolean;
   attachments: AttachmentMeta[];
+  fromCache?: boolean;
+}
+
+export interface MessageViewResult {
+  detail: EmailDetail;
+  html?: string;
 }
 
 export interface SearchOptions {
   folder?: string;
+  mailbox?: MailboxScope;
   query?: string;
   from?: string;
   to?: string;
   subject?: string;
   unseenOnly?: boolean;
+  flaggedOnly?: boolean;
+  hasAttachments?: boolean;
   since?: string;
   before?: string;
   limit?: number;
+  offset?: number;
+  source?: 'auto' | 'cache' | 'server';
+}
+
+export interface OutgoingAttachmentInput {
+  path?: string;
+  filename?: string;
+  contentBase64?: string;
+  contentType?: string;
+}
+
+export interface ForwardFromInput {
+  account: string;
+  folder?: string;
+  uid: number;
+  includeAttachments?: boolean;
 }
 
 export interface DraftInput {
@@ -142,6 +205,91 @@ export interface DraftInput {
   html?: string;
   inReplyTo?: string;
   references?: string[];
+  attachments?: OutgoingAttachmentInput[];
+  forwardFrom?: ForwardFromInput;
 }
 
 export type PolicyAction = 'read' | 'draft' | 'markRead' | 'move' | 'send' | 'delete';
+
+export interface CacheSettings {
+  enabled: boolean;
+  initialSyncCount: number;
+  olderPageSize: number;
+  prefetchBodyCount: number;
+  maxPrefetchBodyBytes: number;
+  maxCachedAttachmentBytes: number;
+  maxInlineImageBytes: number;
+  bodyRetentionDays: number;
+  maxCacheMB: number;
+  staleAfterSeconds: number;
+}
+
+export interface AppSettings {
+  version: 1;
+  cache: CacheSettings;
+}
+
+export interface SyncAccountStatus {
+  accountId: string;
+  state: 'idle' | 'syncing' | 'error';
+  progress?: {
+    folder: string;
+    index: number;
+    total: number;
+  };
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface AccountMailboxOverview {
+  accountId: string;
+  label?: string;
+  email: string;
+  provider: ProviderType;
+  enabled: boolean;
+  folders: FolderInfo[];
+  sync: SyncAccountStatus;
+}
+
+export interface MailboxOverview {
+  unified: {
+    inboxUnread: number;
+    flagged: number;
+    today: number;
+    draftsCount: number;
+  };
+  accounts: AccountMailboxOverview[];
+}
+
+export interface SyncFolderResult {
+  path: string;
+  newCount: number;
+  updatedCount: number;
+  deletedCount: number;
+  skipped: boolean;
+  error?: string;
+}
+
+export interface SyncAccountResult {
+  accountId: string;
+  folders: SyncFolderResult[];
+  lastSyncAt: number;
+  error?: string;
+}
+
+export interface CacheStats {
+  dbPath: string;
+  dbBytes: number;
+  walBytes: number;
+  totalDiskBytes: number;
+  messagesCount: number;
+  bodiesCount: number;
+  blobsCount: number;
+  rawTextBytes: number;
+  compressedTextBytes: number;
+  rawHtmlBytes: number;
+  compressedHtmlBytes: number;
+  rawBlobBytes: number;
+  compressedBlobBytes: number;
+  compressionRatio: number;
+}

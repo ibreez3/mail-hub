@@ -105,6 +105,31 @@ export const AgentsView: React.FC<Props> = ({ configs, onNotify }) => {
         </div>
 
         <div className="card">
+          <h3 className="card-title">Agent MCP 工具与 CLI 能力清单</h3>
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+            <div>
+              <strong>MCP Tools：</strong>
+              <code>list_accounts</code>、<code>list_mailboxes</code>、<code>sync_mailbox</code>、
+              <code>get_sync_status</code>、<code>search_emails</code>（支持 <code>mailbox</code> 与{' '}
+              <code>source: auto/cache/server</code>）、<code>read_email</code>（支持{' '}
+              <code>format: text/html/both</code>）、<code>get_attachment</code>、<code>cache_stats</code>、
+              <code>create_draft</code>、<code>send_email</code>（支持附件与转发带原附件）、
+              <code>mark_email</code>、<code>move_email</code>（支持 <code>@archive</code> /{' '}
+              <code>@junk</code>）、<code>delete_email</code>。
+            </div>
+            <div style={{ marginTop: 6 }}>
+              <strong>CLI 命令（均支持 <code>--json</code>）：</strong>
+              <code>mail-hub sync</code>、<code>mail-hub mailboxes</code>、
+              <code>mail-hub search --offline/--server/--mailbox</code>、
+              <code>mail-hub read --format text|html|both</code>、
+              <code>mail-hub attachment list/save</code>、
+              <code>mail-hub cache stats/prune/vacuum/clear/config</code>、
+              <code>mail-hub send/draft --attach &lt;path&gt;</code>。
+            </div>
+          </div>
+        </div>
+
+        <div className="card">
           <h3 className="card-title">安全边界说明</h3>
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
             <div>• 所有邮箱授权码、App Password、OAuth2 Refresh Token 仅在「账号与密钥」界面或终端 CLI 中写入本地加密库 / 1Password，AI Agent 只能调用脱敏后的账号别名。</div>

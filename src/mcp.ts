@@ -6,27 +6,38 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import {
+  handleAppCacheMaintenance,
+  handleAppGetAttachmentData,
   handleAppGetBootstrap,
+  handleAppGetMessageView,
   handleAppGoogleImportOAuth,
   handleAppGoogleOAuthCancel,
   handleAppGoogleOAuthStart,
   handleAppGoogleOAuthStatus,
+  handleAppOpenAttachment,
+  handleAppOpenExternal,
   handleAppRemoveAccount,
   handleAppSaveAccount,
+  handleAppUpdateCacheSettings,
   handleAppUpdatePolicy,
   handleAppVaultDelete,
   handleAppVaultInit,
   handleAppVaultSet,
+  handleCacheStats,
   handleCreateDraft,
   handleDeleteEmail,
+  handleGetAttachment,
+  handleGetSyncStatus,
   handleListAccounts,
   handleListFolders,
+  handleListMailboxes,
   handleMarkEmail,
   handleMoveEmail,
   handleOpenMailHub,
   handleReadEmail,
   handleSearchEmails,
   handleSendEmail,
+  handleSyncMailbox,
   handleTestAccount,
 } from './tools/handlers.js';
 
@@ -84,10 +95,24 @@ function errResult(error: unknown) {
   };
 }
 
+const attachmentInputSchema = z.object({
+  path: z.string().optional().describe('Local file path to attach'),
+  filename: z.string().optional(),
+  contentBase64: z.string().optional().describe('Base64 file bytes (alternative to path)'),
+  contentType: z.string().optional(),
+});
+
+const forwardFromSchema = z.object({
+  account: z.string().min(1),
+  folder: z.string().optional(),
+  uid: z.number().int().positive(),
+  includeAttachments: z.boolean().optional(),
+});
+
 export function createMailHubMcpServer(): McpServer {
   const server = new McpServer({
     name: 'mail-hub',
-    version: '0.2.0',
+    version: '0.3.0',
   });
 
   // --- MCP App UI Resource ---
@@ -126,7 +151,7 @@ export function createMailHubMcpServer(): McpServer {
     {
       title: 'Mail Hub',
       description:
-        'Open the interactive Mail Hub visual email client (multi-account 163/Gmail inbox, reader, compose/draft, local encrypted vault & 1Password config).',
+        'Open the interactive Mail Hub visual email client (multi-account 163/Gmail inbox, reader, compose/draft, local SQLite cache & 1Password config).',
       inputSchema: {
         view: z
           .enum(['inbox', 'accounts', 'agents'])
@@ -148,7 +173,7 @@ export function createMailHubMcpServer(): McpServer {
     async (args) => {
       try {
         const res = await handleOpenMailHub({ view: args.view });
-        const summary = `Mail Hub opened (view=${res.initialView}, accounts=${res.accounts.length}, vault=${res.vault.exists ? (res.vault.canUnlock ? 'unlocked' : 'locked') : 'uninitialized'}).`;
+        const summary = `Mail Hub opened (view=${res.initialView}, accounts=${res.accounts.length}, cached=${res.cacheStats.messagesCount}, vault=${res.vault.exists ? (res.vault.canUnlock ? 'unlocked' : 'locked') : 'uninitialized'}).`;
         return okResult(res, summary);
       } catch (err) {
         return errResult(err);
@@ -199,7 +224,7 @@ export function createMailHubMcpServer(): McpServer {
     'list_folders',
     {
       title: 'List Mailbox Folders',
-      description: 'List mailbox folders with total and unseen message counts for an account.',
+      description: 'List mailbox folders directly from the IMAP server with total and unseen message counts.',
       inputSchema: {
         account: z.string().min(1).describe('Account alias ID'),
       },
@@ -215,25 +240,105 @@ export function createMailHubMcpServer(): McpServer {
   );
 
   server.registerTool(
+    'list_mailboxes',
+    {
+      title: 'List Cached Mailboxes Overview',
+      description:
+        'List accounts, cached folder hierarchy with localized role names, unread/flagged/today counts, and sync timestamps from local SQLite without hitting the network.',
+      inputSchema: {
+        account: z.string().optional().describe('Optional single account alias ID'),
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleListMailboxes(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'sync_mailbox',
+    {
+      title: 'Incremental Mailbox Sync',
+      description:
+        'Perform incremental UID/MODSEQ sync of mailbox folders into the compressed local SQLite cache.',
+      inputSchema: {
+        account: z
+          .string()
+          .optional()
+          .describe('Account alias ID, or "all"/omitted to sync all enabled accounts'),
+        folder: z.string().optional().describe('Optional specific folder path to sync'),
+        olderPage: z
+          .boolean()
+          .optional()
+          .describe('Also load one older page of envelopes prior to the oldest cached UID'),
+        wait: z
+          .boolean()
+          .optional()
+          .describe('Wait for sync completion (true, default) or start in background (false)'),
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleSyncMailbox(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_sync_status',
+    {
+      title: 'Get Mailbox Sync Status',
+      description: 'Return per-account background/active sync state, progress, and last error.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleGetSyncStatus());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
     'search_emails',
     {
       title: 'Search Emails',
       description:
-        'Search emails in a single account or across all enabled accounts (set account to "all" or omit it).',
+        'Search emails across one or all accounts. Served from local SQLite cache with automatic incremental sync (source="auto" default, or "cache"/"server").',
       inputSchema: {
         account: z
           .string()
           .optional()
           .describe('Account alias ID, or "all"/omitted to search across all enabled accounts'),
-        folder: z.string().default('INBOX').describe('Mailbox folder path (default: INBOX)'),
-        query: z.string().optional().describe('Keyword matching subject, sender, or body'),
+        folder: z.string().optional().describe('Exact folder path (e.g., INBOX)'),
+        mailbox: z
+          .enum(['inbox', 'sent', 'drafts', 'junk', 'trash', 'archive', 'flagged', 'today', 'unread'])
+          .optional()
+          .describe('Unified role or smart mailbox filter'),
+        query: z.string().optional().describe('Keyword matching subject, sender, recipients, or preview'),
         from: z.string().optional().describe('Filter by sender address or name'),
         to: z.string().optional().describe('Filter by recipient'),
         subject: z.string().optional().describe('Filter by subject substring'),
         unseenOnly: z.boolean().optional().describe('Only return unread emails'),
+        flaggedOnly: z.boolean().optional().describe('Only return flagged/starred emails'),
+        hasAttachments: z.boolean().optional().describe('Only return emails with attachments'),
         since: z.string().optional().describe('ISO date (YYYY-MM-DD) lower bound'),
         before: z.string().optional().describe('ISO date (YYYY-MM-DD) upper bound'),
-        limit: z.number().int().min(1).max(100).default(20).describe('Max emails to return'),
+        limit: z.number().int().min(1).max(200).default(50).describe('Max emails to return'),
+        offset: z.number().int().min(0).default(0).describe('Pagination offset in cache'),
+        source: z
+          .enum(['auto', 'cache', 'server'])
+          .optional()
+          .describe('auto (sync if stale + query cache), cache (instant offline), or server (live IMAP search)'),
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -250,7 +355,7 @@ export function createMailHubMcpServer(): McpServer {
     'read_email',
     {
       title: 'Read Email',
-      description: 'Read the full parsed email content, headers, and attachment metadata by UID.',
+      description: 'Read parsed email content, headers, and attachment metadata by UID (uses local compressed cache when available).',
       inputSchema: {
         account: z.string().min(1).describe('Account alias ID'),
         uid: z.number().int().positive().describe('IMAP message UID'),
@@ -262,12 +367,56 @@ export function createMailHubMcpServer(): McpServer {
           .max(100000)
           .default(20000)
           .describe('Maximum characters of body text to return'),
+        format: z
+          .enum(['text', 'html', 'both'])
+          .optional()
+          .describe('Body format to return: text (default), html, or both'),
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
     async (args) => {
       try {
         return okResult(await handleReadEmail(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'get_attachment',
+    {
+      title: 'Save Email Attachment',
+      description: 'Extract an email attachment (from local cache or IMAP) and save it to a local folder inside your home directory.',
+      inputSchema: {
+        account: z.string().min(1).describe('Account alias ID'),
+        uid: z.number().int().positive().describe('IMAP message UID'),
+        index: z.number().int().min(0).describe('0-based attachment index from read_email'),
+        folder: z.string().default('INBOX').describe('Mailbox folder path (default: INBOX)'),
+        saveDir: z.string().optional().describe('Target directory under home directory (defaults to ~/Downloads/Mail Hub)'),
+      },
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleGetAttachment(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'cache_stats',
+    {
+      title: 'Get Local Cache Statistics',
+      description: 'Return SQLite database size, message/body/blob counts, and Brotli compression ratio.',
+      inputSchema: {},
+      _meta: { ui: { visibility: ['model', 'app'] } },
+    },
+    async () => {
+      try {
+        return okResult(await handleCacheStats());
       } catch (err) {
         return errResult(err);
       }
@@ -290,6 +439,8 @@ export function createMailHubMcpServer(): McpServer {
         bcc: z.union([z.string(), z.array(z.string())]).optional(),
         inReplyTo: z.string().optional().describe('Optional Message-ID being replied to'),
         references: z.array(z.string()).optional(),
+        attachments: z.array(attachmentInputSchema).optional(),
+        forwardFrom: forwardFromSchema.optional(),
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -317,6 +468,8 @@ export function createMailHubMcpServer(): McpServer {
         bcc: z.union([z.string(), z.array(z.string())]).optional(),
         inReplyTo: z.string().optional(),
         references: z.array(z.string()).optional(),
+        attachments: z.array(attachmentInputSchema).optional(),
+        forwardFrom: forwardFromSchema.optional(),
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -356,12 +509,12 @@ export function createMailHubMcpServer(): McpServer {
     'move_email',
     {
       title: 'Move Email',
-      description: 'Move an email from one folder to another (requires policy.allowMove=true).',
+      description: 'Move an email from one folder to another (requires policy.allowMove=true). Supports @archive and @junk shortcuts.',
       inputSchema: {
         account: z.string().min(1).describe('Account alias ID'),
         uid: z.number().int().positive().describe('IMAP message UID'),
         fromFolder: z.string().min(1).describe('Source folder path'),
-        toFolder: z.string().min(1).describe('Destination folder path'),
+        toFolder: z.string().min(1).describe('Destination folder path (or @archive / @junk)'),
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
@@ -400,18 +553,149 @@ export function createMailHubMcpServer(): McpServer {
     }
   );
 
-  // --- App-Only Secret & Account Management Tools (Hidden from Models) ---
+  // --- App-Only Tools (Hidden from Models in MCP) ---
   server.registerTool(
     'app_get_bootstrap',
     {
       title: 'App Bootstrap State',
-      description: 'Internal app-only tool to load accounts, presets, vault status, and agent configs.',
+      description: 'Internal app-only tool to load accounts, presets, vault status, cache stats, settings, and agent configs.',
       inputSchema: {},
       _meta: { ui: { visibility: ['app'] } },
     },
     async () => {
       try {
         return okResult(await handleAppGetBootstrap());
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_get_message_view',
+    {
+      title: 'Get Full Rich Message View',
+      description: 'App-only tool to load full email text, HTML with resolved cid: inline images, and attachment metadata.',
+      inputSchema: {
+        account: z.string().min(1),
+        uid: z.number().int().positive(),
+        folder: z.string().default('INBOX'),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppGetMessageView(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_get_attachment_data',
+    {
+      title: 'Get Attachment Bytes for Preview',
+      description: 'App-only tool to read attachment bytes (base64, up to 15 MB) for in-app preview.',
+      inputSchema: {
+        account: z.string().min(1),
+        uid: z.number().int().positive(),
+        index: z.number().int().min(0),
+        folder: z.string().default('INBOX'),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppGetAttachmentData(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_open_attachment',
+    {
+      title: 'Open Attachment With System App',
+      description: 'App-only tool to materialize an attachment in tmpdir and open it with macOS default viewer.',
+      inputSchema: {
+        account: z.string().min(1),
+        uid: z.number().int().positive(),
+        index: z.number().int().min(0),
+        folder: z.string().default('INBOX'),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppOpenAttachment(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_open_external',
+    {
+      title: 'Open External URL',
+      description: 'App-only tool to open a validated http/https/mailto URL in the system browser.',
+      inputSchema: {
+        url: z.string().min(1),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppOpenExternal(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_cache_maintenance',
+    {
+      title: 'Run Cache Maintenance',
+      description: 'App-only tool to prune expired bodies, vacuum SQLite, or clear cache.',
+      inputSchema: {
+        action: z.enum(['prune', 'vacuum', 'clear']),
+        account: z.string().optional(),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppCacheMaintenance(args));
+      } catch (err) {
+        return errResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'app_update_cache_settings',
+    {
+      title: 'Update Cache Settings',
+      description: 'App-only tool to update local SQLite cache retention and size limits.',
+      inputSchema: {
+        patch: z.object({
+          enabled: z.boolean().optional(),
+          initialSyncCount: z.number().int().optional(),
+          olderPageSize: z.number().int().optional(),
+          prefetchBodyCount: z.number().int().optional(),
+          bodyRetentionDays: z.number().int().optional(),
+          maxCacheMB: z.number().int().optional(),
+          staleAfterSeconds: z.number().int().optional(),
+        }),
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args) => {
+      try {
+        return okResult(await handleAppUpdateCacheSettings(args));
       } catch (err) {
         return errResult(err);
       }

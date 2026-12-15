@@ -57,7 +57,7 @@ class MailHubBridge {
     }
 
     this.connectPromise = (async () => {
-      const app = new App({ name: 'Mail Hub', version: '0.2.0' }, {});
+      const app = new App({ name: 'Mail Hub', version: '0.3.0' }, {});
       this.mcpApp = app;
 
       // Register handlers BEFORE connect()
@@ -152,6 +152,22 @@ class MailHubBridge {
       role: 'user',
       content: [{ type: 'text', text }],
     });
+  }
+
+  async openLink(url: string): Promise<void> {
+    if (this.getMode() === 'desktop') {
+      await this.callTool('app_open_external', { url });
+      return;
+    }
+    if (this.mcpApp) {
+      try {
+        const res = await this.mcpApp.openLink({ url });
+        if (!res?.isError) return;
+      } catch {
+        // Fallback below
+      }
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 }
 

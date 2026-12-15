@@ -42,4 +42,4 @@ if [[ -z "${NODE_BIN}" ]]; then
   exit 1
 fi
 
-exec "${NODE_BIN}" "${PROJECT_DIR}/dist/src/mcp.js" "$@"
+exec "${NODE_BIN}" --disable-warning=ExperimentalWarning "${PROJECT_DIR}/dist/src/mcp.js" "$@"

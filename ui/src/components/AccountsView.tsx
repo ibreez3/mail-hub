@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  Database,
   Globe,
+  HardDrive,
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   Shield,
   Trash2,
   Unlock,
@@ -13,6 +16,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { bridge } from '../bridge.js';
+import { formatBytes } from './mail/utils.js';
 import type {
   AccountPolicy,
   AuthMode,
@@ -37,7 +41,61 @@ const POLICY_ITEMS: Array<{ key: keyof AccountPolicy; label: string }> = [
 ];
 
 export const AccountsView: React.FC<Props> = ({ bootstrap, onRefresh, onNotify }) => {
-  const { vault, onePassword, googleOAuthApp, accounts, presets } = bootstrap;
+  const { vault, onePassword, googleOAuthApp, accounts, presets, cacheStats, settings } = bootstrap;
+
+  const [cacheMaxMB, setCacheMaxMB] = useState(settings?.cache?.maxCacheMB ?? 1024);
+  const [cacheRetentionDays, setCacheRetentionDays] = useState(settings?.cache?.bodyRetentionDays ?? 180);
+  const [cacheInitialSync, setCacheInitialSync] = useState(settings?.cache?.initialSyncCount ?? 300);
+  const [busyCache, setBusyCache] = useState(false);
+
+  useEffect(() => {
+    if (settings?.cache) {
+      setCacheMaxMB(settings.cache.maxCacheMB);
+      setCacheRetentionDays(settings.cache.bodyRetentionDays);
+      setCacheInitialSync(settings.cache.initialSyncCount);
+    }
+  }, [settings?.cache]);
+
+  const runCacheAction = async (action: 'prune' | 'vacuum' | 'clear') => {
+    if (action === 'clear' && !window.confirm('清空本地 SQLite 缓存将删除所有已缓存邮件列表、正文与附件（不影响服务器邮件和本地账号密钥）。确认清空？')) {
+      return;
+    }
+    setBusyCache(true);
+    try {
+      await bridge.callTool('app_cache_maintenance', { action });
+      await onRefresh();
+      onNotify(
+        action === 'prune'
+          ? '已完成过期正文清理与配额裁剪'
+          : action === 'vacuum'
+          ? '已完成 SQLite 压缩整理'
+          : '已清空本地邮件缓存'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusyCache(false);
+    }
+  };
+
+  const saveCacheConfig = async () => {
+    setBusyCache(true);
+    try {
+      await bridge.callTool('app_update_cache_settings', {
+        patch: {
+          maxCacheMB: Number(cacheMaxMB),
+          bodyRetentionDays: Number(cacheRetentionDays),
+          initialSyncCount: Number(cacheInitialSync),
+        },
+      });
+      await onRefresh();
+      onNotify('缓存配置已保存');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setBusyCache(false);
+    }
+  };
 
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyValue, setNewKeyValue] = useState('');
@@ -684,6 +742,101 @@ export const AccountsView: React.FC<Props> = ({ bootstrap, onRefresh, onNotify }
             </div>
           )}
         </div>
+
+        {/* Storage & Cache Card */}
+        {cacheStats && (
+          <div className="card">
+            <div className="card-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Database size={16} />
+                <h3 className="card-title">存储与缓存（SQLite + Brotli 增量同步）</h3>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-sm"
+                  disabled={busyCache}
+                  onClick={() => runCacheAction('prune')}
+                >
+                  清理过期
+                </button>
+                <button
+                  className="btn btn-sm"
+                  disabled={busyCache}
+                  onClick={() => runCacheAction('vacuum')}
+                >
+                  <RefreshCw size={12} /> 压缩整理
+                </button>
+                <button
+                  className="btn btn-sm btn-danger"
+                  disabled={busyCache}
+                  onClick={() => runCacheAction('clear')}
+                >
+                  清空缓存
+                </button>
+              </div>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+              <span>
+                <HardDrive size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                数据库：<code>{cacheStats.dbPath}</code>
+              </span>
+              <span>
+                磁盘占用：<strong>{formatBytes(cacheStats.totalDiskBytes)}</strong>
+              </span>
+              <span>
+                已缓存：<strong>{cacheStats.messagesCount}</strong> 封信头 /{' '}
+                <strong>{cacheStats.bodiesCount}</strong> 篇正文 /{' '}
+                <strong>{cacheStats.blobsCount}</strong> 个去重附件块
+              </span>
+              <span>
+                Brotli 压缩率：<strong>{Math.round(cacheStats.compressionRatio * 100)}%</strong>
+              </span>
+            </div>
+
+            <div className="grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+              <div className="form-field">
+                <label className="form-label">缓存空间上限 (MB)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={32}
+                  value={cacheMaxMB}
+                  onChange={(e) => setCacheMaxMB(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-field">
+                <label className="form-label">正文保留天数</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  value={cacheRetentionDays}
+                  onChange={(e) => setCacheRetentionDays(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-field">
+                <label className="form-label">每文件夹首次同步封数</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={20}
+                  value={cacheInitialSync}
+                  onChange={(e) => setCacheInitialSync(Number(e.target.value))}
+                />
+              </div>
+              <div className="form-field" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={busyCache}
+                  onClick={saveCacheConfig}
+                >
+                  保存缓存策略
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Account Cards */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

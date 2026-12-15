@@ -79,8 +79,12 @@ export async function startLocalUiServer(options: {
       if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
         const rawHtml = loadUiHtml(options.htmlPath);
         const bootstrapScript = `<script>window.__MAIL_HUB_HTTP__=${JSON.stringify({ token })};</script>`;
-        const html = rawHtml.includes('</head>')
-          ? rawHtml.replace('</head>', `${bootstrapScript}</head>`)
+        const headCloseIdx = rawHtml.lastIndexOf('</head>');
+        const headOpenMatch = /<head[^>]*>/i.exec(rawHtml);
+        const html = headOpenMatch
+          ? `${rawHtml.slice(0, headOpenMatch.index + headOpenMatch[0].length)}${bootstrapScript}${rawHtml.slice(headOpenMatch.index + headOpenMatch[0].length)}`
+          : headCloseIdx >= 0
+          ? `${rawHtml.slice(0, headCloseIdx)}${bootstrapScript}${rawHtml.slice(headCloseIdx)}`
           : `${bootstrapScript}${rawHtml}`;
 
         res.writeHead(200, {

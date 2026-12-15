@@ -19,15 +19,25 @@ import {
 import {
   createAccountDraft,
   deleteAccountEmail,
+  getMailboxOverview,
   listAccountFolders,
+  listEmails,
   markAccountEmail,
   moveAccountEmail,
   readAccountEmail,
-  searchAccountEmails,
-  searchAllAccounts,
+  saveAttachment,
   sendAccountEmail,
   testAccountConnection,
 } from './mail/client.js';
+import {
+  clearCache,
+  deleteAccountCache,
+  getCacheStats,
+  pruneCache,
+  vacuumCache,
+} from './store/repo.js';
+import { getSettings, updateCacheSettings } from './store/settings.js';
+import { syncAccount, syncAll } from './store/sync.js';
 import { DEFAULT_POLICY, getProviderPreset } from './mail/presets.js';
 import {
   importGoogleOAuthCredentials,
@@ -43,7 +53,11 @@ import {
   vaultListKeys,
   vaultSet,
 } from './secrets/vault.js';
-import type { AccountConfig, AuthMode, ProviderType } from './types.js';
+import type { AccountConfig, AuthMode, CacheSettings, MailboxScope, ProviderType } from './types.js';
+
+function collectOption(value: string, previous: string[]): string[] {
+  return previous.concat([value]);
+}
 
 function parseBool(value: string): boolean {
   const v = value.trim().toLowerCase();
@@ -77,7 +91,7 @@ const program = new Command();
 program
   .name('mail-hub')
   .description('Local multi-account email client (163, Gmail, IMAP/SMTP) with CLI, MCP server, and local encrypted / 1Password secrets.')
-  .version('0.2.0')
+  .version('0.3.0')
   .option('--json', 'Output JSON', false);
 
 const isJson = () => Boolean(program.opts().json);
@@ -274,6 +288,9 @@ accountCmd
   .description('Remove an account from accounts.json')
   .action((id: string) => {
     const removed = removeAccount(id);
+    if (removed) {
+      deleteAccountCache(id);
+    }
     outputData({ removed, id }, isJson(), () => {
       process.stdout.write(removed ? `Removed account '${id}'.\n` : `Account '${id}' not found.\n`);
     });
@@ -367,13 +384,77 @@ gmailCmd
 // --- Mail operations ---
 program
   .command('folders <account>')
-  .description('List mailbox folders for an account')
+  .description('List mailbox folders from server for an account')
   .action(async (account: string) => {
     const folders = await listAccountFolders(account, { interactive: true });
     outputData({ account, folders }, isJson(), () => {
       for (const f of folders) {
         process.stdout.write(
-          `${f.path}\tmsgs=${f.messages ?? '-'}\tunseen=${f.unseen ?? '-'}\t${f.specialUse || ''}\n`
+          `${f.path}\trole=${f.role || '-'}\tmsgs=${f.messages ?? '-'}\tunseen=${f.unseen ?? '-'}\t${f.specialUse || ''}\n`
+        );
+      }
+    });
+  });
+
+program
+  .command('mailboxes [account]')
+  .description('Show cached mailboxes overview (no network calls)')
+  .action((account?: string) => {
+    const overview = getMailboxOverview(account);
+    outputData(overview, isJson(), () => {
+      process.stdout.write(
+        `Unified: unread=${overview.unified.inboxUnread}, flagged=${overview.unified.flagged}, today=${overview.unified.today}, drafts=${overview.unified.draftsCount}\n`
+      );
+      for (const acc of overview.accounts) {
+        process.stdout.write(
+          `\n[${acc.accountId}] ${acc.label || acc.email} (${acc.sync.state}, lastSync=${acc.sync.lastSyncAt ? new Date(acc.sync.lastSyncAt).toISOString() : 'never'})\n`
+        );
+        for (const f of acc.folders) {
+          process.stdout.write(
+            `  ${f.path} (${f.displayName || f.name})\tcached=${f.cachedCount ?? 0}\tmsgs=${f.messages ?? '-'}\tunseen=${f.unseen ?? '-'}\n`
+          );
+        }
+      }
+    });
+  });
+
+program
+  .command('sync [account]')
+  .description('Incremental sync of mailbox folders into local SQLite cache')
+  .option('--folder <path>', 'Sync only the specified folder path')
+  .option('--older', 'Also load one older page prior to oldest cached UID', false)
+  .action(async (account: string | undefined, opts) => {
+    const isAll = !account || account.toLowerCase() === 'all';
+    if (isAll) {
+      const res = await syncAll({
+        wait: true,
+        folders: opts.folder ? [opts.folder] : undefined,
+        olderPage: Boolean(opts.older),
+      });
+      outputData(res, isJson(), () => {
+        if ('results' in res) {
+          for (const r of res.results) {
+            const summary = r.folders
+              .map((f) => `${f.path}(+${f.newCount}/~${f.updatedCount}/-${f.deletedCount}${f.skipped ? '/skip' : ''})`)
+              .join(', ');
+            process.stdout.write(`[${r.accountId}] ${summary}\n`);
+          }
+          for (const e of res.errors) {
+            process.stderr.write(`[${e.accountId}] error: ${e.error}\n`);
+          }
+        }
+      });
+      return;
+    }
+
+    const res = await syncAccount(account, {
+      folders: opts.folder ? [opts.folder] : undefined,
+      olderPage: Boolean(opts.older),
+    });
+    outputData(res, isJson(), () => {
+      for (const f of res.folders) {
+        process.stdout.write(
+          `[${res.accountId}] ${f.path}\tnew=${f.newCount}\tupdated=${f.updatedCount}\tdeleted=${f.deletedCount}\tskipped=${f.skipped}\n`
         );
       }
     });
@@ -381,67 +462,80 @@ program
 
 program
   .command('search [account]')
-  .description('Search emails in one account or across all accounts (--all or omit account)')
+  .description('Search emails in one account or across all accounts (uses SQLite cache with auto incremental sync)')
   .option('--all', 'Search across all enabled accounts', false)
-  .option('--folder <path>', 'Folder path', 'INBOX')
-  .option('--query <text>', 'Keyword matching subject, sender, or body')
+  .option('--folder <path>', 'Exact folder path')
+  .option('--mailbox <role>', 'Unified role or smart mailbox (inbox|sent|drafts|junk|trash|archive|flagged|today|unread)')
+  .option('--query <text>', 'Keyword matching subject, sender, recipients, or preview')
   .option('--from <addr>', 'Filter by sender')
   .option('--to <addr>', 'Filter by recipient')
   .option('--subject <text>', 'Filter by subject')
   .option('--unseen', 'Only unread emails', false)
+  .option('--flagged', 'Only flagged/starred emails', false)
+  .option('--has-attachments', 'Only emails with attachments', false)
   .option('--since <date>', 'Date lower bound (YYYY-MM-DD)')
   .option('--before <date>', 'Date upper bound (YYYY-MM-DD)')
-  .option('--limit <n>', 'Max results', '20')
+  .option('--limit <n>', 'Max results', '50')
+  .option('--offset <n>', 'Pagination offset in cache', '0')
+  .option('--offline', 'Query local SQLite cache only without syncing', false)
+  .option('--server', 'Search directly on live IMAP server', false)
   .action(async (account: string | undefined, opts) => {
-    const searchOpts = {
-      folder: opts.folder,
-      query: opts.query,
-      from: opts.from,
-      to: opts.to,
-      subject: opts.subject,
-      unseenOnly: Boolean(opts.unseen),
-      since: opts.since,
-      before: opts.before,
-      limit: Number(opts.limit),
-    };
+    const acct = opts.all || !account ? 'all' : account;
+    const source: 'auto' | 'cache' | 'server' = opts.server
+      ? 'server'
+      : opts.offline
+      ? 'cache'
+      : 'auto';
 
-    if (opts.all || !account || account.toLowerCase() === 'all') {
-      const res = await searchAllAccounts(searchOpts, { interactive: true });
-      outputData(res, isJson(), () => {
-        for (const e of res.emails) {
-          const fromStr = e.from.map((a) => a.address || a.name).join(', ');
-          process.stdout.write(
-            `[${e.accountId}] UID=${e.uid} ${e.seen ? ' ' : '*'} ${e.date || ''} | ${fromStr} | ${e.subject}\n`
-          );
-        }
-        if (res.errors.length > 0) {
-          process.stderr.write(`Partial errors: ${JSON.stringify(res.errors)}\n`);
-        }
-      });
-      return;
-    }
+    const res = await listEmails(
+      acct,
+      {
+        folder: opts.folder,
+        mailbox: opts.mailbox as MailboxScope | undefined,
+        query: opts.query,
+        from: opts.from,
+        to: opts.to,
+        subject: opts.subject,
+        unseenOnly: Boolean(opts.unseen),
+        flaggedOnly: Boolean(opts.flagged),
+        hasAttachments: Boolean(opts.hasAttachments),
+        since: opts.since,
+        before: opts.before,
+        limit: Number(opts.limit),
+        offset: Number(opts.offset),
+        source,
+      },
+      { interactive: true }
+    );
 
-    const emails = await searchAccountEmails(account, searchOpts, { interactive: true });
-    outputData({ account, count: emails.length, emails }, isJson(), () => {
-      for (const e of emails) {
+    outputData(res, isJson(), () => {
+      for (const e of res.emails) {
         const fromStr = e.from.map((a) => a.address || a.name).join(', ');
         process.stdout.write(
-          `[${e.accountId}] UID=${e.uid} ${e.seen ? ' ' : '*'} ${e.date || ''} | ${fromStr} | ${e.subject}\n`
+          `[${e.accountId}/${e.folder}] UID=${e.uid} ${e.seen ? ' ' : '*'} ${e.date || ''} | ${fromStr} | ${e.subject}\n`
         );
+      }
+      if (res.errors.length > 0) {
+        process.stderr.write(`Partial errors: ${JSON.stringify(res.errors)}\n`);
       }
     });
   });
 
 program
   .command('read <account> <uid>')
-  .description('Read an email by UID')
+  .description('Read an email by UID (from SQLite cache or IMAP)')
   .option('--folder <path>', 'Folder path', 'INBOX')
   .option('--max-chars <n>', 'Max body characters', '20000')
+  .option('--format <fmt>', 'Output format: text | html | both', 'text')
   .action(async (account: string, uidStr: string, opts) => {
+    const fmt = (opts.format === 'html' || opts.format === 'both' ? opts.format : 'text') as
+      | 'text'
+      | 'html'
+      | 'both';
     const detail = await readAccountEmail(
       account,
       Number(uidStr),
-      { folder: opts.folder, maxBodyChars: Number(opts.maxChars) },
+      { folder: opts.folder, maxBodyChars: Number(opts.maxChars), format: fmt },
       { interactive: true }
     );
     outputData(detail, isJson(), () => {
@@ -451,10 +545,133 @@ program
       process.stdout.write(`Date: ${detail.date || ''}\n`);
       if (detail.attachments.length > 0) {
         process.stdout.write(
-          `Attachments: ${detail.attachments.map((a) => `${a.filename || 'unnamed'} (${a.size}B)`).join(', ')}\n`
+          `Attachments: ${detail.attachments.map((a) => `[#${a.index}] ${a.filename || 'unnamed'} (${a.size}B)`).join(', ')}\n`
         );
       }
-      process.stdout.write('\n' + detail.textBody + '\n');
+      if (fmt === 'html' && detail.htmlBody) {
+        process.stdout.write('\n' + detail.htmlBody + '\n');
+      } else {
+        process.stdout.write('\n' + detail.textBody + '\n');
+        if (fmt === 'both' && detail.htmlBody) {
+          process.stdout.write('\n--- HTML ---\n' + detail.htmlBody + '\n');
+        }
+      }
+    });
+  });
+
+const attachmentCmd = program
+  .command('attachment')
+  .description('Inspect or save email attachments');
+
+attachmentCmd
+  .command('list <account> <uid>')
+  .description('List attachments on an email')
+  .option('--folder <path>', 'Folder path', 'INBOX')
+  .action(async (account: string, uidStr: string, opts) => {
+    const detail = await readAccountEmail(
+      account,
+      Number(uidStr),
+      { folder: opts.folder },
+      { interactive: true }
+    );
+    outputData({ account, folder: opts.folder, uid: Number(uidStr), attachments: detail.attachments }, isJson(), () => {
+      if (detail.attachments.length === 0) {
+        process.stdout.write('No attachments.\n');
+        return;
+      }
+      for (const a of detail.attachments) {
+        process.stdout.write(
+          `#${a.index}\t${a.filename || 'unnamed'}\t${a.contentType}\t${a.size}B\tinline=${Boolean(a.inline)}\n`
+        );
+      }
+    });
+  });
+
+attachmentCmd
+  .command('save <account> <uid>')
+  .description('Save an attachment to disk')
+  .requiredOption('--index <n>', '0-based attachment index')
+  .option('--folder <path>', 'Folder path', 'INBOX')
+  .option('--out <dir>', 'Output directory (inside home directory)')
+  .action(async (account: string, uidStr: string, opts) => {
+    const res = await saveAttachment(
+      account,
+      opts.folder,
+      Number(uidStr),
+      Number(opts.index),
+      opts.out,
+      { interactive: true }
+    );
+    outputData(res, isJson(), () => {
+      process.stdout.write(`Saved attachment to: ${res.path} (${res.size} bytes)\n`);
+    });
+  });
+
+const cacheCmd = program
+  .command('cache')
+  .description('Manage compressed local SQLite email cache');
+
+cacheCmd
+  .command('stats')
+  .description('Show local cache size, counts, and compression ratio')
+  .action(() => {
+    const stats = getCacheStats();
+    outputData(stats, isJson(), () => {
+      process.stdout.write(`DB path: ${stats.dbPath}\n`);
+      process.stdout.write(`Disk usage: ${stats.totalDiskBytes} bytes (db=${stats.dbBytes}, wal=${stats.walBytes})\n`);
+      process.stdout.write(`Messages: ${stats.messagesCount}, Bodies: ${stats.bodiesCount}, Blobs: ${stats.blobsCount}\n`);
+      process.stdout.write(`Compression ratio: ${stats.compressionRatio}\n`);
+    });
+  });
+
+cacheCmd
+  .command('prune')
+  .description('Prune expired bodies and enforce max cache size')
+  .action(() => {
+    const res = pruneCache(getSettings().cache);
+    outputData(res, isJson(), () => {
+      process.stdout.write(
+        `Pruned bodies=${res.prunedBodies}, blobs=${res.prunedBlobs}, remaining=${res.afterBytes} bytes\n`
+      );
+    });
+  });
+
+cacheCmd
+  .command('vacuum')
+  .description('Run full SQLite VACUUM to reclaim free disk space')
+  .action(() => {
+    const res = vacuumCache();
+    outputData(res, isJson(), () => {
+      process.stdout.write(`Vacuum complete: ${res.beforeBytes} -> ${res.afterBytes} bytes\n`);
+    });
+  });
+
+cacheCmd
+  .command('clear')
+  .description('Clear cached emails for one account or all accounts')
+  .option('--account <id>', 'Account alias ID (omit to clear all)')
+  .action((opts) => {
+    const res = clearCache(opts.account);
+    outputData(res, isJson(), () => {
+      process.stdout.write(`Cleared ${res.clearedMessages} cached messages.\n`);
+    });
+  });
+
+cacheCmd
+  .command('config')
+  .description('View or update cache retention and size settings')
+  .option('--max-mb <n>', 'Max cache size in MB')
+  .option('--retention-days <n>', 'Body cache retention in days')
+  .option('--initial-sync <n>', 'Initial envelopes synced per folder')
+  .action((opts) => {
+    const patch: Partial<CacheSettings> = {};
+    if (opts.maxMb !== undefined) patch.maxCacheMB = Number(opts.maxMb);
+    if (opts.retentionDays !== undefined) patch.bodyRetentionDays = Number(opts.retentionDays);
+    if (opts.initialSync !== undefined) patch.initialSyncCount = Number(opts.initialSync);
+    const updated =
+      Object.keys(patch).length > 0 ? updateCacheSettings(patch) : getSettings();
+    outputData(updated, isJson(), () => {
+      process.stdout.write(JSON.stringify(updated.cache, null, 2) + '\n');
     });
   });
 
@@ -467,8 +684,10 @@ program
   .option('--text-file <path>', 'Read plain text body from file')
   .option('--cc <addrs>', 'Comma-separated CC')
   .option('--in-reply-to <messageId>', 'In-Reply-To Message-ID')
+  .option('--attach <path>', 'File path to attach (repeatable)', collectOption, [])
   .action(async (account: string, opts) => {
     const text = opts.textFile ? fs.readFileSync(opts.textFile, 'utf8') : opts.text;
+    const attachments = (opts.attach as string[]).map((p) => ({ path: p }));
     const res = await createAccountDraft(
       account,
       {
@@ -477,6 +696,7 @@ program
         subject: opts.subject,
         text,
         inReplyTo: opts.inReplyTo,
+        attachments: attachments.length > 0 ? attachments : undefined,
       },
       { interactive: true }
     );
@@ -494,9 +714,11 @@ program
   .option('--text-file <path>', 'Read plain text body from file')
   .option('--cc <addrs>', 'Comma-separated CC')
   .option('--in-reply-to <messageId>', 'In-Reply-To Message-ID')
+  .option('--attach <path>', 'File path to attach (repeatable)', collectOption, [])
   .action(async (account: string, opts) => {
     getAccount(account);
     const text = opts.textFile ? fs.readFileSync(opts.textFile, 'utf8') : opts.text;
+    const attachments = (opts.attach as string[]).map((p) => ({ path: p }));
     const res = await sendAccountEmail(
       account,
       {
@@ -505,6 +727,7 @@ program
         subject: opts.subject,
         text,
         inReplyTo: opts.inReplyTo,
+        attachments: attachments.length > 0 ? attachments : undefined,
       },
       { interactive: true }
     );
